@@ -16,7 +16,8 @@ const code = require('esbuild').buildSync({
 export { analyze, cleanSource, photographic, recommend } from './src/lib/engine/analyze'
 export { marginal } from './src/lib/engine/degradation'
 export { choose, computeMetrics } from './src/lib/engine/core'
-export { measureDegradation, restoreArtwork } from './src/lib/engine/degradation'
+export { flatColours, measureDegradation, restoreArtwork } from './src/lib/engine/degradation'
+export { redrawEdges } from './src/lib/engine/edge-redraw'
 export { DEFAULT_PARAMS } from './src/lib/engine/presets'
 export { withVTracerNext, nextOptions } from './src/lib/engine/vtracer-next-trace'
 export { parsePaths } from './src/lib/engine/trace-options'`,
@@ -24,7 +25,7 @@ export { parsePaths } from './src/lib/engine/trace-options'`,
   },
   bundle: true, write: false, platform: 'node', format: 'esm',
 }).outputFiles[0].text
-const { vectorize, VectorizationCancelled, analyze, cleanSource, photographic, marginal, recommend, choose, computeMetrics, measureDegradation, restoreArtwork, DEFAULT_PARAMS, withVTracerNext, nextOptions, parsePaths } =
+const { vectorize, VectorizationCancelled, analyze, cleanSource, photographic, marginal, recommend, choose, computeMetrics, flatColours, redrawEdges, measureDegradation, restoreArtwork, DEFAULT_PARAMS, withVTracerNext, nextOptions, parsePaths } =
   await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 await init({ module_or_path: await readFile(new URL('../src/lib/engine/vtracer-next-wasm/vtracer_next_bg.wasm', import.meta.url)) })
 // The product's own engine options (shape detection included) and both trace modes, as in the CLI.
@@ -134,6 +135,60 @@ test('cleaning brings a JPEG closer to the clean image and keeps its edges', asy
   }
 })
 
+const FLAT = [[244, 241, 234], [31, 111, 209], [242, 145, 45], [106, 79, 179], [255, 255, 255]]
+const near = (a, b, reach) => Math.max(...a.map((v, c) => Math.abs(v - b[c]))) <= reach
+
+test('the flat colours of a logo are found under strong JPEG compression, a gradient has none', async () => {
+  for (const quality of [75, 40, 25]) {
+    const cleaned = await cleanedSource(await jpeg(LOGO, quality))
+    const found = flatColours(cleaned.image.data, 320, 240).map(({ colour }) => colour)
+    for (const colour of FLAT) assert.ok(found.some((c) => near(c, colour, 8)), `q${quality}: ${colour} missing from ${found.join(' ')}`)
+  }
+  for (const img of [await render(GRADIENT), await jpeg(GRADIENT, 75)]) {
+    assert.deepEqual(flatColours(img.data, 320, 240), [])
+    assert.equal(await redrawEdges(img), null)
+  }
+})
+
+test('redrawn edges leave only the flat colours, where the clean image has them', async () => {
+  const large = await raw(await sharp(Buffer.from(LOGO), { density: 144 }).png().toBuffer())
+  for (const quality of [75, 40]) {
+    const { image: cleaned } = await cleanedSource(await jpeg(LOGO, quality))
+    const redrawn = await redrawEdges(cleaned)
+    assert.deepEqual([redrawn.width, redrawn.height], [640, 480])
+    let stray = 0
+    for (let i = 0; i < redrawn.data.length; i += 4) if (!FLAT.some((c) => near([...redrawn.data.subarray(i, i + 3)], c, 8))) stray++
+    assert.ok(stray < 640 * 480 * 0.01, `q${quality}: ${stray} pixels off the flat colours`)
+    // Compared with the logo rendered at that size, only a thin line along the edges differs.
+    assert.ok(visibleDiff(redrawn, large) < 2, `q${quality}: ${visibleDiff(redrawn, large)}%`)
+  }
+})
+
+test('redrawing can be cancelled', async () => {
+  const { image: cleaned } = await cleanedSource(await jpeg(LOGO, 75))
+  await assert.rejects(redrawEdges(cleaned, async () => { throw new VectorizationCancelled() }), VectorizationCancelled)
+})
+
+test('Auto keeps a gradient one gradient under strong JPEG compression', async () => {
+  for (const quality of [75, 40, 25]) {
+    const result = await vectorize(await jpeg(GRADIENT, quality), settings, backend)
+    const { metrics } = result.trials[result.chosen]
+    assert.ok(metrics.paths <= 2 && metrics.pctDiff < 0.5, `q${quality}: ${metrics.paths} paths, ${metrics.pctDiff}%`)
+  }
+})
+
+test('redrawing keeps a faint shape away from edges', async () => {
+  const width = 200, height = 160
+  const img = { width, height, data: new Uint8ClampedArray(width * height * 4) }
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const c = y < 40 ? [255, 255, 255] : (x - 100) ** 2 + (y - 110) ** 2 < 400 ? [170, 108, 62] : [161, 102, 57]
+    img.data.set([...c, 255], (y * width + x) * 4)
+  }
+  const redrawn = await redrawEdges(img)
+  assert.deepEqual([...redrawn.data.subarray((220 * 400 + 200) * 4, (220 * 400 + 200) * 4 + 3)], [170, 108, 62])
+  assert.deepEqual([...redrawn.data.subarray((220 * 400 + 60) * 4, (220 * 400 + 60) * 4 + 3)], [161, 102, 57])
+})
+
 test('a noisy gradient stays a gradient: no bands, no flattening', async () => {
   const clean = await render(GRADIENT)
   const cleaned = await cleanedSource(noisy(clean, 4))
@@ -161,8 +216,10 @@ test('textures, photos and images with transparency are left alone', async () =>
     const v = 128 + 60 * Math.sin(x / 3.1) * Math.cos(y / 2.3) + 50 * Math.sin((x + 2 * y) / 7.7) + 90 * (rand() - 0.5)
     texture.data[i] = v; texture.data[i + 1] = v * 0.8 + 30 * rand(); texture.data[i + 2] = 255 - v; texture.data[i + 3] = 255
   }
-  assert.equal(await cleanedSource(texture), null)
+  // Not `equal`: a failure would print the whole image, for minutes.
+  assert.ok(await cleanedSource(texture) === null)
   assert.equal(analyze(texture).kind, 'photo')
+  assert.deepEqual(flatColours(texture.data, width, height), [])
   // Transparency: lossy formats that matter here have none.
   const cutout = noisy(await render(LOGO), 5)
   cutout.data[3] = 0
@@ -187,9 +244,11 @@ test('Auto on a JPEG or noisy logo gives about what the clean logo gives', async
   assert.equal(reference.analysis.cleanup, undefined)
   // The clean logo is 5 paths. Before the clean-up the JPEGs gave 315 and 429; quality 40 still
   // leaves specks along the edges.
-  for (const [name, img, maxPaths, maxBytes] of [['jpeg q75', await jpeg(LOGO, 75), 20, 3072], ['jpeg q40', await jpeg(LOGO, 40), 80, 16384], ['noise 5', noisy(clean, 5), 10, 2048]]) {
+  for (const [name, img, maxPaths, maxBytes] of [['jpeg q75', await jpeg(LOGO, 75), 15, 3072], ['jpeg q40', await jpeg(LOGO, 40), 50, 10240], ['noise 5', noisy(clean, 5), 10, 2048]]) {
     const result = await vectorize(img, settings, backend)
     const trial = result.trials[result.chosen]
+    const redrawn = result.trials.find((t) => t.traceMethod === 'edges-redrawn')
+    assert.ok(redrawn && !redrawn.comparisonOnly && redrawn.metrics.pctDiff < 3, name)
     assert.ok(result.analysis.cleanup, name)
     assert.ok(result.notes.includes('cleaned'), name)
     assert.equal(result.analysis.kind, 'flat', name)

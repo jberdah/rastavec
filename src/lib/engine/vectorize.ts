@@ -16,6 +16,7 @@ import { needsHardEdgeReview } from './hard-edge-review'
 import { analyzeAntialiasing, resolveAntialiasing } from './antialias-resolve'
 import { pixelBlockSize } from './analyze'
 import { shrink } from './shrink'
+import { REDRAW_SCALE, redrawEdges } from './edge-redraw'
 
 export interface VectorizeSettings {
   /** 'auto' derives the parameters from the image analysis; anything else uses `params`. */
@@ -182,6 +183,9 @@ async function runPixelGridTrial(src: RGBAImage, svg: string, backend: TraceBack
 const antialiasScale = (long: number) => Math.max(4, Math.min(8, Math.floor(1536 / long)))
 /** Share of visible pixels that must be anti-aliasing mixes before that trace is worth a try. */
 const MIN_ANTIALIAS_SHARE = 0.01
+/** Visible difference (%) up to which a trace with redrawn edges stands for the drawing: 4.2 at most
+ *  on a small illustration at JPEG quality 30, 6.9 at least on pixel art, whose details it rounds. */
+const REDRAWN_FAITHFUL = 5
 /**
  * Many colours (analyze's photo cut-off): photos and noise. Enlarged traces of such images keep
  * fine shade steps (merging them turned 256 px noise 1.5 % visibly different instead of 0.2 %),
@@ -192,7 +196,7 @@ const MANY_COLOURS = 400
 // Native color trace of the source with each anti-aliasing mix split into its two flat colours
 // at sub-pixel precision (see antialias-resolve.ts). Displayed at the original size like the
 // other enlarged traces.
-async function runAntialiasResolvedTrial(resolved: RGBAImage, scale: number, src: RGBAImage, params: TraceParams, backend: TraceBackend): Promise<Trial> {
+async function runResolvedTrial(resolved: RGBAImage, scale: number, src: RGBAImage, params: TraceParams, backend: TraceBackend, traceMethod: 'antialias-resolved' | 'edges-redrawn'): Promise<Trial> {
   params = { ...params, hierarchical: params.hierarchical ?? 'stacked' }
   const t0 = now()
   let svg = await backend.traceColorSource!(resolved, params)
@@ -200,7 +204,7 @@ async function runAntialiasResolvedTrial(resolved: RGBAImage, scale: number, src
   svg = svg.replace(/^(<svg\b[^>]*?)\bwidth="\d+"\s+height="\d+"/, `$1width="${src.width}" height="${src.height}"`)
   const render = await backend.rasterize(svg, src.width, src.height)
   const metrics = { ...computeMetrics(referenceOf(src), render, svg), ...(shapes ? { editableShare: editableShare(svg, shapes) } : {}) }
-  return { base: false, params: { ...params }, traceScale: scale, traceMethod: 'antialias-resolved', svg, ...(shapes ? { shapes } : {}), metrics, score: score(metrics), ms: now() - t0 }
+  return { base: false, params: { ...params }, traceScale: scale, traceMethod, svg, ...(shapes ? { shapes } : {}), metrics, score: score(metrics), ms: now() - t0 }
 }
 
 export async function vectorize(
@@ -257,7 +261,7 @@ export async function vectorize(
   const nativeColor = base.colormode === 'color' && !!backend.traceColorSource
   const transparent = !nativeColor && src.data.some((v, k) => (k & 3) === 3 && v < 255)
   const grid = candidates(base, { transparent, includeHighSilhouetteCut: settings.presetId === 'auto' })
-  const pixelScales = (settings.presetId === 'auto' || settings.presetId === 'pixel') && Math.max(src.width, src.height) <= 256 ? [2, 4] : []
+  let pixelScales = (settings.presetId === 'auto' || settings.presetId === 'pixel') && Math.max(src.width, src.height) <= 256 ? [2, 4] : []
   // Enlarged traces copy every source pixel. Pixel art keeps each shade apart; on other artwork
   // with a moderate palette that turns every anti-aliasing ramp into one thin layer per shade
   // (8548 paths, 532 KB for a 121 x 120 icon). Merging shades 16 apart, as the flat preset does,
@@ -278,6 +282,31 @@ export async function vectorize(
   const trials: Trial[] = [await runTrial(src, base, true, backend)]
   checkCancelled()
   const failedTrials: VectorizeResult['failedTrials'] = []
+  // Flat artwork cleaned of lossy artifacts: one trace with its edges redrawn between its flat
+  // colours (null for other artwork).
+  const redrawn = auto.enabled && settings.presetId === 'auto' && nativeColor
+    && analysis.cleanup !== undefined && analysis.kind !== 'pixel'
+    ? await redrawEdges(src, yieldControl)
+    : null
+  let edgesRedrawn = false
+  if (redrawn) {
+    await yieldControl()
+    try {
+      const trial = await runResolvedTrial(redrawn, REDRAW_SCALE, src,
+        { ...base, mode: 'spline', speckle: REDRAW_SCALE * 2, colorPrecision: 8, layerDifference: 8, pathPrecision: 0, lengthThreshold: base.lengthThreshold * REDRAW_SCALE }, backend, 'edges-redrawn')
+      edgesRedrawn = trial.metrics.pctDiff <= REDRAWN_FAITHFUL
+      if (!edgesRedrawn) trial.comparisonOnly = true
+      trials.push(trial)
+    } catch (error) {
+      checkCancelled()
+      failedTrials.push({ traceScale: REDRAW_SCALE, message: error instanceof Error ? error.message : String(error) })
+    }
+    checkCancelled()
+    // Pixel by pixel, smeared edges trace as staircases: close to the file, far from the drawing
+    // (764 paths for a 154 px bear, 52 redrawn). Pixel art under JPEG artifacts keeps its copies:
+    // redrawing rounds it, which shows.
+    if (edgesRedrawn) pixelScales = []
+  }
   const first = trials[0].metrics
   const needsTune = first.pctDiff > auto.threshold || first.bytes > heavyBytes
   // Small anti-aliased artwork the regular trace misses: one trace with the anti-aliasing
@@ -372,8 +401,8 @@ export async function vectorize(
   // artwork, then competes; a result that lost the drawing is never chosen over one that kept it.
   const includeColourRecovery = auto.enabled && settings.presetId === 'auto'
     && base.colormode === 'binary' && (first.inkKept ?? 1) < MIN_INK_KEPT
-  let total = 1 + Number(includeColourRecovery) + tuningTrials + Number(includePolygonReview) + Number(includeHierarchyReview) + Number(includeHardEdgeReview) + gradientModes.length + (includePhotoBudgetReview ? 2 : 0) + Number(includeFillCalibration) + Number(includePaletteSnap) + Number(includePathMerge)
-  let completed = 1
+  let total = 1 + Number(redrawn !== null) + Number(includeColourRecovery) + tuningTrials + Number(includePolygonReview) + Number(includeHierarchyReview) + Number(includeHardEdgeReview) + gradientModes.length + (includePhotoBudgetReview ? 2 : 0) + Number(includeFillCalibration) + Number(includePaletteSnap) + Number(includePathMerge)
+  let completed = trials.length + failedTrials.length
   const reportProgress = () => opts.onProgress?.(completed, total)
   const completeTrial = () => { completed++; reportProgress() }
   reportProgress()
@@ -434,8 +463,8 @@ export async function vectorize(
         // Only flat colours are left to trace, one source pixel is scale² traced pixels: drop
         // specks under one source pixel, and keep the sub-pixel boundary as polygons; curves
         // fitted along it made the SVG 2-4x larger for the same edges.
-        trials.push(await runAntialiasResolvedTrial(resolved, scale, src,
-          { ...base, mode: 'polygon', speckle: scale, colorPrecision: 8, layerDifference: 16 }, backend))
+        trials.push(await runResolvedTrial(resolved, scale, src,
+          { ...base, mode: 'polygon', speckle: scale, colorPrecision: 8, layerDifference: 16 }, backend, 'antialias-resolved'))
       } catch (error) {
         if (error instanceof VectorizationCancelled) throw error
         checkCancelled()
@@ -468,8 +497,12 @@ export async function vectorize(
         // as 147 straight segments). Polygons keep their point, sharp corners, only when they
         // are clearly more faithful; otherwise they are listed for comparison only. Only for flat
         // artwork: on shaded images the polygon trace is often both lighter and, once gradients
-        // are fitted over it, more faithful.
-        if (analysis.kind === 'flat' && !(polygon.metrics.pctDiff < polygonBase.metrics.pctDiff * 0.9)) polygon.comparisonOnly = true
+        // are fitted over it, more faithful. Artwork with redrawn edges is flat too, whatever
+        // shades compression left in it. A cleaned scan whose curves are heavy is no curved logo:
+        // there the lighter polygons compete (a hatched drawing: 834 KB of curves).
+        const curvesMatter = (analysis.kind === 'flat' || edgesRedrawn)
+          && !(analysis.cleanup && !edgesRedrawn && polygonBase.metrics.bytes > heavyBytes)
+        if (curvesMatter && !(polygon.metrics.pctDiff < polygonBase.metrics.pctDiff * 0.9)) polygon.comparisonOnly = true
         trials.push(polygon)
       } catch (error) {
         checkCancelled()

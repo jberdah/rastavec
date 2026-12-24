@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Improved
+
+- Flat artwork saved as JPEG comes out cleaner in Auto: its flat colours are found again even under
+  strong compression, and its edges are redrawn between them ("Redrawn edges" in the trial list)
+  instead of being traced as slivers of in-between shades. Logos are usually several times lighter
+  and closer to the original; detailed illustrations gain in fidelity but can be heavier.
+
 ## 0.5.0-beta.6 — 2026-11-13
 
 ### Added
