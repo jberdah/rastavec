@@ -118,6 +118,8 @@ output over one of its input images.
 - `traceMethod`: selected Auto variant. `paths-merged` means adjacent same-fill paths were combined only
   after a fresh render preserved the measured visible difference, silhouette, alpha and color fidelity.
   `experimental-gradients` means Auto selected a measured VTracer-Next gradient candidate.
+  `edges-redrawn` means the edges of flat artwork cleaned of JPEG artifacts or noise were redrawn between
+  its flat colours before tracing.
 - `diffSummary`: with `--diff-summary-json`, contains a top-to-bottom grid of visible-difference percentages
   and up to eight hotspot rectangles in source-image pixels. Its 32/255 threshold matches `pctDiff`.
 - `analysis.degradation`: JPEG artifacts or noise detected in an opaque image (`ringing`, `grain` and

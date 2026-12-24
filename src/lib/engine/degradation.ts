@@ -185,7 +185,7 @@ function blockGrid(img: RGBAImage, stride: number): number {
 /** Half-width of the smoothing window. */
 const WINDOW = 2
 /** Half-width of the neighbourhood whose contrast sets the ripple allowance: an edge ripples through its whole 8 x 8 JPEG block. */
-const CONTRAST_WINDOW = 8
+export const CONTRAST_WINDOW = 8
 /** Largest share of an edge transition put back on each of its two sides. */
 const EDGE_SPREAD = 0.4
 /** An edge is one of hue when its two sides differ in lightness by less than this share of their largest channel difference. */
@@ -206,7 +206,7 @@ const MIX_PIXELS = 3
 const SNAP_SHARE = 0.35
 
 /** Largest max-min of any channel in the (2r+1)² neighbourhood of each pixel. */
-async function localContrast(d: Uint8ClampedArray, w: number, h: number, r: number, pause: () => Promise<void>): Promise<Uint8Array> {
+export async function localContrast(d: Uint8ClampedArray, w: number, h: number, r: number, pause: () => Promise<void>): Promise<Uint8Array> {
   const n = w * h
   const out = new Uint8Array(n)
   const lo = new Uint8Array(n), hi = new Uint8Array(n)
@@ -312,26 +312,98 @@ function settle(src: Uint8ClampedArray, out: Uint8ClampedArray, w: number, h: nu
 
 /** A flat colour holds most of the pixels around it in colour space; a gradient spreads them. */
 const MODE_CORE = 2.5, MODE_BALL = 9.5, MODE_PEAK = 0.6, MAX_MODES = 64
+/**
+ * Lossy compression spreads a flat colour over several levels, and the narrow peak above misses
+ * it: a logo went from 11 flat colours to 2 at quality 30. A second search accepts wider peaks,
+ * among calm pixels only (no neighbour further than CALM_STEP), where edges and their ripples do
+ * not fill the gap between two close colours. It is not tried on a texture, whose few calm pixels
+ * make peaks by chance: they are 0.19 of it at most, 0.43 of artwork at least.
+ */
+const WIDE_CORE = 5, WIDE_BALL = 12, CALM_STEP = 4, MIN_CALM = 0.3
+/**
+ * Peaks this wide also appear at the ends of a gentle gradient, or over the whole of a faint one.
+ * There the colour changes from place to place, while a flat colour is the same everywhere: its
+ * mean over tiles of the image varies by 1.75 levels at most (standard deviation, down to JPEG
+ * quality 30, bar a few minor colours). Dropping a flat colour only leaves its pixels as they are.
+ */
+const MAX_DRIFT = 1.75, DRIFT_TILE = 24, DRIFT_TILES = 64
+export interface FlatColour { colour: number[]; radius: number }
 
 /**
  * Flat colours of a smoothed image: peaks of its colour histogram. A gradient runs through
- * colour space as a line with as many pixels further along as here, so it has none.
+ * colour space as a line with as many pixels further along as here, so it has no narrow peak;
+ * its wide ones are told by their drift.
  */
-function flatColours(d: Uint8ClampedArray, pixels: number): number[][] {
+export function flatColours(d: Uint8ClampedArray, w: number, h: number): FlatColour[] {
+  const modes = colourPeaks(d, w, h, MODE_CORE, MODE_BALL, false, [])
+  const all = colourPeaks(d, w, h, WIDE_CORE, WIDE_BALL, true, modes)
+  const wide = all.slice(modes.length)
+  if (!wide.length) return modes
+  const drift = colourDrift(d, w, h, wide)
+  return [...modes, ...wide.filter((_, m) => drift[m] <= MAX_DRIFT)]
+}
+
+/**
+ * How much the pixels of each colour vary from one place of the image to another, in levels.
+ * A pixel counts for every colour it is close to: two peaks of one gradient would otherwise share
+ * its pixels, and each seem to vary half as much.
+ */
+function colourDrift(d: Uint8ClampedArray, w: number, h: number, colours: FlatColour[]): number[] {
+  const tile = Math.max(DRIFT_TILE, Math.ceil(Math.max(w, h) / DRIFT_TILES)), across = Math.ceil(w / tile)
+  const stride = Math.max(1, Math.floor((w * h) / 1_000_000)), size = across * Math.ceil(h / tile) * 4
+  // Pixels, then red, green and blue sums, per tile and colour.
+  const sums = new Float64Array(colours.length * size)
+  for (let p = 0; p < w * h; p += stride) {
+    const i = p * 4
+    for (let m = 0; m < colours.length; m++) {
+      const { colour: c, radius } = colours[m]
+      if (Math.max(Math.abs(d[i] - c[0]), Math.abs(d[i + 1] - c[1]), Math.abs(d[i + 2] - c[2])) > radius) continue
+      const at = m * size + (Math.floor(p / w / tile) * across + Math.floor((p % w) / tile)) * 4
+      sums[at]++; sums[at + 1] += d[i]; sums[at + 2] += d[i + 1]; sums[at + 3] += d[i + 2]
+    }
+  }
+  const enough = (tile * tile) / 8 / stride
+  return colours.map((_, m) => {
+    let worst = 0
+    for (let c = 1; c <= 3; c++) {
+      let n = 0, sum = 0, squares = 0
+      for (let at = m * size; at < (m + 1) * size; at += 4) {
+        const count = sums[at]
+        if (count < enough) continue
+        const mean = sums[at + c] / count
+        n += count; sum += mean * count; squares += mean * mean * count
+      }
+      if (n) worst = Math.max(worst, Math.sqrt(Math.max(0, squares / n - (sum / n) ** 2)))
+    }
+    return worst
+  })
+}
+
+/** `known` with the peaks of the histogram that are not one of them yet. */
+function colourPeaks(d: Uint8ClampedArray, w: number, h: number, coreRadius: number, ballRadius: number, calmOnly: boolean, known: FlatColour[]): FlatColour[] {
+  const pixels = w * h, row = w * 4
+  const calm = (i: number) => {
+    const x = (i >> 2) % w
+    for (const j of [x > 0 ? i - 4 : i, x < w - 1 ? i + 4 : i, i >= row ? i - row : i, i + row < d.length ? i + row : i])
+      if (Math.abs(d[i] - d[j]) > CALM_STEP || Math.abs(d[i + 1] - d[j + 1]) > CALM_STEP || Math.abs(d[i + 2] - d[j + 2]) > CALM_STEP) return false
+    return true
+  }
   const stride = Math.max(1, Math.floor(pixels / 1_000_000))
   const count = new Int32Array(1 << 18), sum = new Float64Array(3 << 18)
   let sampled = 0
   for (let p = 0; p < pixels; p += stride) {
     const i = p * 4, k = ((d[i] >> 2) << 12) | ((d[i + 1] >> 2) << 6) | (d[i + 2] >> 2)
+    if (calmOnly && !calm(i)) continue
     count[k]++; sum[k * 3] += d[i]; sum[k * 3 + 1] += d[i + 1]; sum[k * 3 + 2] += d[i + 2]
     sampled++
   }
+  if (calmOnly && sampled * stride < pixels * MIN_CALM) return known
   const cells: number[] = []
   for (let k = 0; k < count.length; k++) if (count[k]) cells.push(k)
   cells.sort((a, b) => count[b] - count[a])
   const minCount = Math.max(12, sampled * 0.0001)
   const claimed = new Uint8Array(1 << 18)
-  const modes: number[][] = []
+  const modes = [...known]
   // Pixels of the cells around `c` whose mean colour is within `radius` of it, with their mean.
   const around = (c: number[], radius: number, claim = false) => {
     let n = 0, r = 0, g = 0, b = 0
@@ -349,16 +421,18 @@ function flatColours(d: Uint8ClampedArray, pixels: number): number[][] {
         }
     return { n, mean: n ? [r / n, g / n, b / n] : c }
   }
+  for (const { colour, radius } of known) around(colour, Math.max(radius, coreRadius), true)
   for (const k of cells) {
     if (modes.length >= MAX_MODES || count[k] < minCount / 8) break
     if (claimed[k]) continue
     claimed[k] = 1
     let c = [sum[k * 3] / count[k], sum[k * 3 + 1] / count[k], sum[k * 3 + 2] / count[k]]
-    for (let pass = 0; pass < 2; pass++) c = around(c, MODE_CORE).mean
-    const core = around(c, MODE_CORE).n
-    if (core < minCount || core < around(c, MODE_BALL).n * MODE_PEAK) continue
-    around(c, MODE_CORE, true)
-    modes.push(c.map(Math.round))
+    for (let pass = 0; pass < 2; pass++) c = around(c, coreRadius).mean
+    const core = around(c, coreRadius).n
+    if (core < minCount || core < around(c, ballRadius).n * MODE_PEAK) continue
+    around(c, coreRadius, true)
+    if (modes.some(({ colour }) => Math.max(...c.map((v, k) => Math.abs(v - colour[k]))) <= coreRadius)) continue
+    modes.push({ colour: c.map(Math.round), radius: coreRadius })
   }
   return modes
 }
@@ -421,7 +495,8 @@ export async function restoreArtwork(img: RGBAImage, degradation: Degradation, p
   }
   if (rippled) for (let k = 0; k < RIPPLE_PASSES; k++) await pass(settle)
   await pause()
-  const modes = flatColours(data, n)
+  const palette = flatColours(data, w, h)
+  const modes = palette.map(({ colour }) => colour)
   const floor = Math.max(2, 0.6 * degradation.sigma)
   // Flat colour each pixel sits on (NONE: an edge, a gradient).
   const NONE = 255
@@ -431,11 +506,13 @@ export async function restoreArtwork(img: RGBAImage, degradation: Degradation, p
     const i = p * 4
     // Inside a flat area: the same colour as the pixel before.
     if (p && data[i] === data[i - 4] && data[i + 1] === data[i - 3] && data[i + 2] === data[i - 2] && on[p - 1] !== NONE) { on[p] = on[p - 1]; continue }
-    let best = -1, bestDistance = contrast[p] ? Math.max(floor, SNAP_SHARE * ripple[p]) : 0
+    let best = -1, bestDistance = Infinity
+    const reach = contrast[p] ? Math.max(floor, SNAP_SHARE * ripple[p]) : 0
     for (let m = 0; m < modes.length; m++) {
       const c = modes[m]
       const distance = Math.max(Math.abs(data[i] - c[0]), Math.abs(data[i + 1] - c[1]), Math.abs(data[i + 2] - c[2]))
-      if (distance <= bestDistance) { best = m; bestDistance = distance }
+      // A wide peak owns its whole core, near an edge or not.
+      if (distance <= Math.max(reach, palette[m].radius > MODE_CORE ? palette[m].radius : 0) && distance <= bestDistance) { best = m; bestDistance = distance }
     }
     if (best < 0) continue
     data[i] = modes[best][0]; data[i + 1] = modes[best][1]; data[i + 2] = modes[best][2]
