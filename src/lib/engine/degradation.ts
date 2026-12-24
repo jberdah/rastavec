@@ -316,20 +316,67 @@ const MODE_CORE = 2.5, MODE_BALL = 9.5, MODE_PEAK = 0.6, MAX_MODES = 64
  * Lossy compression spreads a flat colour over several levels, and the narrow peak above misses
  * it: a logo went from 11 flat colours to 2 at quality 30. A second search accepts wider peaks,
  * among calm pixels only (no neighbour further than CALM_STEP), where edges and their ripples do
- * not fill the gap between two close colours. A gradient still has no peak: a line through the
- * wide ball leaves 0.42 of its pixels in the core. Nor is it tried on a texture, whose few calm
- * pixels make peaks by chance: they are 0.19 of it at most, 0.43 of artwork at least.
+ * not fill the gap between two close colours. It is not tried on a texture, whose few calm pixels
+ * make peaks by chance: they are 0.19 of it at most, 0.43 of artwork at least.
  */
 const WIDE_CORE = 5, WIDE_BALL = 12, CALM_STEP = 4, MIN_CALM = 0.3
+/**
+ * Peaks this wide also appear at the ends of a gentle gradient, or over the whole of a faint one.
+ * There the colour changes from place to place, while a flat colour is the same everywhere: its
+ * mean over tiles of the image varies by 1.75 levels at most (standard deviation, down to JPEG
+ * quality 30, bar a few minor colours). Dropping a flat colour only leaves its pixels as they are.
+ */
+const MAX_DRIFT = 1.75, DRIFT_TILE = 24, DRIFT_TILES = 64
 export interface FlatColour { colour: number[]; radius: number }
 
 /**
  * Flat colours of a smoothed image: peaks of its colour histogram. A gradient runs through
- * colour space as a line with as many pixels further along as here, so it has none.
+ * colour space as a line with as many pixels further along as here, so it has no narrow peak;
+ * its wide ones are told by their drift.
  */
 export function flatColours(d: Uint8ClampedArray, w: number, h: number): FlatColour[] {
   const modes = colourPeaks(d, w, h, MODE_CORE, MODE_BALL, false, [])
-  return colourPeaks(d, w, h, WIDE_CORE, WIDE_BALL, true, modes)
+  const all = colourPeaks(d, w, h, WIDE_CORE, WIDE_BALL, true, modes)
+  const wide = all.slice(modes.length)
+  if (!wide.length) return modes
+  const drift = colourDrift(d, w, h, wide)
+  return [...modes, ...wide.filter((_, m) => drift[m] <= MAX_DRIFT)]
+}
+
+/**
+ * How much the pixels of each colour vary from one place of the image to another, in levels.
+ * A pixel counts for every colour it is close to: two peaks of one gradient would otherwise share
+ * its pixels, and each seem to vary half as much.
+ */
+function colourDrift(d: Uint8ClampedArray, w: number, h: number, colours: FlatColour[]): number[] {
+  const tile = Math.max(DRIFT_TILE, Math.ceil(Math.max(w, h) / DRIFT_TILES)), across = Math.ceil(w / tile)
+  const stride = Math.max(1, Math.floor((w * h) / 1_000_000)), size = across * Math.ceil(h / tile) * 4
+  // Pixels, then red, green and blue sums, per tile and colour.
+  const sums = new Float64Array(colours.length * size)
+  for (let p = 0; p < w * h; p += stride) {
+    const i = p * 4
+    for (let m = 0; m < colours.length; m++) {
+      const { colour: c, radius } = colours[m]
+      if (Math.max(Math.abs(d[i] - c[0]), Math.abs(d[i + 1] - c[1]), Math.abs(d[i + 2] - c[2])) > radius) continue
+      const at = m * size + (Math.floor(p / w / tile) * across + Math.floor((p % w) / tile)) * 4
+      sums[at]++; sums[at + 1] += d[i]; sums[at + 2] += d[i + 1]; sums[at + 3] += d[i + 2]
+    }
+  }
+  const enough = (tile * tile) / 8 / stride
+  return colours.map((_, m) => {
+    let worst = 0
+    for (let c = 1; c <= 3; c++) {
+      let n = 0, sum = 0, squares = 0
+      for (let at = m * size; at < (m + 1) * size; at += 4) {
+        const count = sums[at]
+        if (count < enough) continue
+        const mean = sums[at + c] / count
+        n += count; sum += mean * count; squares += mean * mean * count
+      }
+      if (n) worst = Math.max(worst, Math.sqrt(Math.max(0, squares / n - (sum / n) ** 2)))
+    }
+    return worst
+  })
 }
 
 /** `known` with the peaks of the histogram that are not one of them yet. */

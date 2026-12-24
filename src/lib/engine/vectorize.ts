@@ -221,19 +221,19 @@ export async function vectorize(
   // become paths, and still measures every trial against the image as given: the reported
   // difference is the honest one, and strokes the clean-up kept count for the trial that keeps them.
   let uncleaned = false
+  // The clean-up and the edge redraw pause every 100 000 pixels; yielding (a timer in a worker)
+  // that often would cost more than the work.
+  let paused = now()
+  const pause = async () => {
+    if (now() - paused < 100) return
+    await yieldControl()
+    paused = now()
+  }
   if (settings.presetId === 'auto') {
     // Analyses saved before detection existed have no `degradation` field.
     const degradation = analysis.degradation === undefined ? measureDegradation(src) : analysis.degradation
     // Photographs are traced as they are, and so are images too large to clean in a few seconds.
     if (degradation && !photographic(analysis)) {
-      // The clean-up pauses every 100 000 pixels; yielding (a timer in a worker) that often would
-      // cost more than the work.
-      let paused = now()
-      const pause = async () => {
-        if (now() - paused < 100) return
-        await yieldControl()
-        paused = now()
-      }
       if (!restorable(src, degradation)) uncleaned = true
       else if (await cleaningHelps(src, degradation, backend, pause)) {
         const cleaned = await cleanSource(src, degradation, pause)
@@ -261,7 +261,8 @@ export async function vectorize(
   const nativeColor = base.colormode === 'color' && !!backend.traceColorSource
   const transparent = !nativeColor && src.data.some((v, k) => (k & 3) === 3 && v < 255)
   const grid = candidates(base, { transparent, includeHighSilhouetteCut: settings.presetId === 'auto' })
-  let pixelScales = (settings.presetId === 'auto' || settings.presetId === 'pixel') && Math.max(src.width, src.height) <= 256 ? [2, 4] : []
+  const small = Math.max(src.width, src.height) <= 256
+  let pixelScales = (settings.presetId === 'auto' || settings.presetId === 'pixel') && small ? [2, 4] : []
   // Enlarged traces copy every source pixel. Pixel art keeps each shade apart; on other artwork
   // with a moderate palette that turns every anti-aliasing ramp into one thin layer per shade
   // (8548 paths, 532 KB for a 121 x 120 icon). Merging shades 16 apart, as the flat preset does,
@@ -286,7 +287,7 @@ export async function vectorize(
   // colours (null for other artwork).
   const redrawn = auto.enabled && settings.presetId === 'auto' && nativeColor
     && analysis.cleanup !== undefined && analysis.kind !== 'pixel'
-    ? await redrawEdges(src, yieldControl)
+    ? await redrawEdges(src, pause)
     : null
   let edgesRedrawn = false
   if (redrawn) {
@@ -303,9 +304,9 @@ export async function vectorize(
     }
     checkCancelled()
     // Pixel by pixel, smeared edges trace as staircases: close to the file, far from the drawing
-    // (764 paths for a 154 px bear, 52 redrawn). Pixel art under JPEG artifacts keeps its copies:
-    // redrawing rounds it, which shows.
-    if (edgesRedrawn) pixelScales = []
+    // (764 paths for a 154 px bear, 52 redrawn). The copies stay for artwork that redrawing does
+    // not serve better than the regular trace: pixel art, icons with details a few pixels wide.
+    if (edgesRedrawn && trials[1].score < trials[0].score) pixelScales = []
   }
   const first = trials[0].metrics
   const needsTune = first.pctDiff > auto.threshold || first.bytes > heavyBytes
@@ -316,7 +317,7 @@ export async function vectorize(
   // the trial itself.
   const antialiasSource = auto.enabled && needsTune && settings.presetId === 'auto' && nativeColor
     // Photos and noise read as mixes nearly everywhere: resolving them only costs time.
-    && analysis.kind !== 'pixel' && analysis.kind !== 'photo' && fewColours && pixelScales.length > 0
+    && analysis.kind !== 'pixel' && analysis.kind !== 'photo' && fewColours && small
     ? withAlphaFloor(src, base.alphaFloor)
     : null
   const antialiasMixes = antialiasSource ? analyzeAntialiasing(antialiasSource) : null

@@ -177,6 +177,78 @@ test('Auto keeps a gradient one gradient under strong JPEG compression', async (
   }
 })
 
+/** Artwork on a gentle gradient, whose ends look like flat colours to a wide histogram search. */
+const onGradient = (span, kind) => {
+  const light = [245, 238, 225], dark = light.map((v) => v - span)
+  const [tag, axis, start, end] = {
+    down: ['linearGradient', 'x1="0" y1="0" x2="0" y2="1"', light, dark],
+    across: ['linearGradient', 'x1="0" y1="0" x2="1" y2="1"', light, dark],
+    radial: ['radialGradient', 'cx="0.5" cy="0.5" r="0.7"', dark, light],
+  }[kind]
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><defs><${tag} id="g" ${axis}>
+    <stop offset="0" stop-color="rgb(${start})"/><stop offset="1" stop-color="rgb(${end})"/></${tag}></defs>
+    <rect width="600" height="400" fill="url(#g)"/><circle cx="200" cy="200" r="90" fill="#1f5fbf"/><rect x="350" y="170" width="180" height="40" fill="#111"/></svg>`
+}
+
+test('a gentle gradient behind JPEG artwork is not taken for flat colours', async () => {
+  for (const [span, kind, quality] of [[24, 'down', 90], [32, 'across', 60], [40, 'across', 60], [40, 'down', 90], [34, 'radial', 60]]) {
+    const name = `${kind}, span ${span}, q${quality}`
+    const img = await jpeg(onGradient(span, kind), quality), clean = await render(onGradient(span, kind))
+    const { image: cleaned } = await cleanedSource(img)
+    const background = flatColours(cleaned.data, 600, 400).filter(({ colour: [r, , b], radius }) => r > 180 && r > b && radius > 3)
+    assert.deepEqual(background, [], name)
+    const result = await vectorize(img, settings, backend)
+    const { svg } = result.trials[result.chosen]
+    assert.match(svg, /<(linear|radial)Gradient/, name)
+    // A few levels everywhere stay under the visible-difference threshold: compare the means.
+    const rendered = await backend.rasterize(svg, 600, 400)
+    let error = 0
+    for (let i = 0; i < clean.data.length; i++) error += Math.abs(rendered.data[i] - clean.data[i])
+    assert.ok(error / (600 * 400 * 3) < 2.5, `${name}: ${error / (600 * 400 * 3)} levels off`)
+  }
+})
+
+const BEAR = `<rect width="120" height="120" fill="#e9f5db"/><circle cx="30" cy="32" r="16" fill="#7f5539"/><circle cx="90" cy="32" r="16" fill="#7f5539"/>
+  <circle cx="60" cy="64" r="44" fill="#9c6644"/><ellipse cx="60" cy="80" rx="20" ry="15" fill="#ede0d4"/><circle cx="44" cy="56" r="5" fill="#111"/>
+  <circle cx="76" cy="56" r="5" fill="#111"/><ellipse cx="60" cy="73" rx="7" ry="5" fill="#111"/><path d="M60 78 V86 M50 88 Q60 95 70 88" stroke="#111" stroke-width="2" fill="none"/>`
+const CHECK = `<rect width="120" height="120" fill="#fff"/><circle cx="60" cy="60" r="50" fill="#e63946"/><path d="M35 60 L55 80 L88 42" fill="none" stroke="#fff" stroke-width="9"/>`
+const icon = (shapes, side) => `<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}"><g transform="scale(${side / 120})">${shapes}</g></svg>`
+const autoTrials = async (svg, quality) => {
+  const { trials, chosen } = await vectorize(await jpeg(svg, quality), settings, backend)
+  return { chosen: trials[chosen], base: trials[0], redrawn: trials.find((t) => t.traceMethod === 'edges-redrawn'), copies: trials.filter((t) => !t.traceMethod && t.traceScale > 1), trials }
+}
+
+test('a JPEG icon served by redrawn edges is traced that way, smooth and light', async () => {
+  const { chosen, redrawn, copies } = await autoTrials(icon(BEAR, 200), 75)
+  assert.equal(chosen, redrawn)
+  assert.ok(chosen.metrics.paths <= 20 && chosen.metrics.pctDiff < 2, `${chosen.metrics.paths} paths, ${chosen.metrics.pctDiff}%`)
+  assert.equal(copies.length, 0)
+})
+
+test('a small JPEG icon that redrawing rounds keeps its other trials', async () => {
+  const { chosen, redrawn, copies, trials } = await autoTrials(icon(CHECK, 64), 50)
+  assert.ok(redrawn.comparisonOnly)
+  assert.notEqual(chosen, redrawn)
+  assert.ok(copies.length > 0)
+  assert.ok(trials.some((t) => t.traceMethod === 'antialias-resolved'))
+})
+
+test('redrawn edges do not take the place of a better trial on small JPEG icons', async () => {
+  const card = `<rect width="120" height="120" fill="#fff"/><rect x="12" y="12" width="96" height="96" rx="10" fill="#2b6cb0"/>`
+    + [30, 44, 59, 73, 88].map((y) => `<rect x="24" y="${y}" width="${y % 2 ? 72 : 54}" height="3.6" fill="#fff"/>`).join('')
+  // Resolved anti-aliasing competes even when faithful redrawn edges replace the enlarged copies.
+  const resolved = await autoTrials(icon(card, 120), 90)
+  assert.ok(resolved.redrawn && !resolved.redrawn.comparisonOnly)
+  assert.equal(resolved.chosen.traceMethod, 'antialias-resolved')
+  assert.ok(resolved.chosen.metrics.paths <= 20 && resolved.chosen.metrics.pctDiff < 1, `${resolved.chosen.metrics.paths} paths, ${resolved.chosen.metrics.pctDiff}%`)
+  // Thin lines: the regular trace beats the redrawn one, so the enlarged copies compete too.
+  const lines = `<rect width="120" height="120" fill="#fff"/><rect x="14" y="14" width="92" height="92" rx="14" fill="#ffd166" stroke="#073b4c" stroke-width="3"/>
+    <path d="M30 40 H90 M30 60 H90 M30 80 H66" stroke="#073b4c" stroke-width="4"/><circle cx="84" cy="82" r="9" fill="#ef476f"/>`
+  const thin = await autoTrials(icon(lines, 200), 90)
+  assert.ok(thin.redrawn.score > thin.base.score && thin.copies.length > 0)
+  assert.ok(thin.chosen.metrics.pctDiff < 3, `${thin.chosen.metrics.pctDiff}%`)
+})
+
 test('redrawing keeps a faint shape away from edges', async () => {
   const width = 200, height = 160
   const img = { width, height, data: new Uint8ClampedArray(width * height * 4) }
