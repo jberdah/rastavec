@@ -11,7 +11,7 @@
 
 **Turn PNG, JPEG, WebP, BMP and TIFF images into clean, editable SVG, and see exactly how faithful each one is.**
 
-Drop a logo, an icon set or a whole folder of illustrations. RastaVec picks the right settings
+Drop or paste a logo, an icon set or a whole folder of illustrations. RastaVec picks the right settings
 for each image, traces it into real vector paths, then compares the SVG with the original and
 retries on its own when the result is not close enough or too heavy. You get a fidelity score
 for every file, a slider to check it by eye, and a zip ready to use.

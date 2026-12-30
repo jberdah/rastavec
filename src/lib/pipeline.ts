@@ -10,6 +10,7 @@ import { selectTraceBackend, type TraceEngine } from './engine/web-trace-engine'
 import type { Item, TraceParams } from './engine/types'
 import { app, clone, forgetUrls, markOutsideEdit, outputMeasurementKey, sources } from './store.svelte'
 import { uniqueImportName } from './import-names.js'
+import { pastedImages } from './clipboard.js'
 
 let activeVectorizationWorkers: VectorizationWorkerPool | null = null
 
@@ -160,6 +161,16 @@ export async function filesFromDrop(dt: DataTransfer): Promise<File[]> {
   }
   for (const e of entries) await walk(e)
   return out
+}
+
+/** Add the pictures of a paste to the batch and return their names. Copied folders are read like dropped ones. */
+export async function addPasted(data: DataTransfer, label: string): Promise<string[]> {
+  // The browser empties the clipboard data as soon as the event ends: read it before any await.
+  const hasFolder = Array.from(data.items).some((it) => it.webkitGetAsEntry?.()?.isDirectory)
+  const files = hasFolder ? await filesFromDrop(data) : Array.from(data.files)
+  const before = new Set(app.items.map((i) => i.id))
+  addFiles(pastedImages(files, app.items.map((i) => i.name), label))
+  return app.items.filter((i) => !before.has(i.id)).map((i) => i.name)
 }
 
 type PendingResult = { result: VectorizeResult; semiPct: number } | { error: string }

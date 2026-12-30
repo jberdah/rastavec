@@ -7,6 +7,7 @@
   import { refreshOutputMetrics } from '../pipeline'
   import { alphaLabel, describeParams, kindLabel, noteLabel, num, pct, size, t } from '../i18n.svelte'
   import { publicAsset } from '../assets'
+  import CopySvgButton from '../ui/CopySvgButton.svelte'
 
   type Mode = 'slider' | 'side' | 'diff' | 'paths'
   type Bg = 'checker' | 'light' | 'dark'
@@ -271,6 +272,7 @@
         {/if}
 
         <button type="button" class="btn btn-primary" onclick={() => downloadSvg(item)}>{t('detail.download')}</button>
+        <CopySvgButton {item} />
       </aside>
     </div>
   </div>

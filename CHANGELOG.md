@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Paste a copied image, or copied image files, on the import screen with Ctrl+V (⌘V on a Mac): no
+  need to save a screenshot first. A message explains what to do when there is no image to paste.
+- "Copy SVG" next to "Download SVG" puts the SVG code on the clipboard, edits included.
+
+### Fixed
+
+- On the import screen, the arrows of "SVG size budget" and "Parameters" no longer stick out of
+  their card in a narrow column.
+
 ## 0.5.0-beta.7 — 2026-12-30
 
 ### Added

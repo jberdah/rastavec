@@ -14,6 +14,7 @@
   import { groupsFromShapes } from '../engine/shape-groups'
   import { canRedo, canUndo, dropLastStep, record, redo, undo } from '../edit-history.svelte'
   import { publicAsset } from '../assets'
+  import CopySvgButton from '../ui/CopySvgButton.svelte'
 
   type Bg = 'checker' | 'light' | 'dark'
   type Tab = 'colours' | 'shapes' | 'groups'
@@ -424,6 +425,7 @@
           </button>
         </span>
         {#if list.length > 1}<button type="button" class="btn" onclick={applyToAll}>{t('edit.applyAll', list.length)}</button>{/if}
+        <CopySvgButton {item} />
         <button type="button" class="btn btn-primary" onclick={() => downloadSvg(item)}>{t('detail.download')}</button>
       </div>
     </div>

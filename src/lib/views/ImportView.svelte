@@ -1,12 +1,13 @@
 <script lang="ts">
   import { app, go } from '../store.svelte'
   import { PRESETS, presetById } from '../engine/presets'
-  import { addFiles, addGridSheet, addSheet, clearItems, filesFromDrop, processAll } from '../pipeline'
+  import { addFiles, addGridSheet, addPasted, addSheet, clearItems, filesFromDrop, processAll } from '../pipeline'
   import type { ImageKind } from '../engine/analyze'
   import { kbUnit, kindLabel, num, pct, presetDesc, presetName, size, t } from '../i18n.svelte'
   import { publicAsset } from '../assets'
   import { decodeFile, previewUrlFor } from '../engine/browser-backend'
   import { isTiffBlob } from '../engine/tiff.js'
+  import { takesText } from '../clipboard.js'
 
   let dragging = $state(false)
   let fileInput: HTMLInputElement
@@ -15,6 +16,9 @@
   let gridSheetInput: HTMLInputElement
   let sheetInfo = $state<string | null>(null)
   let slicing = $state(false)
+  let pasteInfo = $state<string | null>(null)
+  let pasteError = $state<string | null>(null)
+  const pasteKey = /mac|iphone|ipad/i.test(navigator.platform) ? '⌘' : 'Ctrl'
   // Opened on load only when a budget is already set; afterwards the user folds it, so
   // dragging the slider back to "no size limit" does not collapse it mid-gesture.
   let budgetOpen = $state(app.auto.maxKB > 0)
@@ -117,9 +121,29 @@
   }
   const markCustom = () => (app.presetId = 'custom')
 
+  function clearPasteMessages() {
+    pasteInfo = null
+    pasteError = null
+  }
+  async function onPaste(e: ClipboardEvent) {
+    if (takesText(e.target) || !e.clipboardData) return
+    e.preventDefault()
+    clearPasteMessages()
+    if (app.running || slicing) { pasteError = t('paste.busy'); return }
+    const hadFiles = e.clipboardData.files.length > 0
+    app.landingHandoffFailed = false
+    try {
+      const names = await addPasted(e.clipboardData, t('paste.name'))
+      if (names.length) pasteInfo = t('paste.added', names)
+      else pasteError = t(hadFiles ? 'paste.unsupported' : 'paste.empty')
+    } catch {
+      pasteError = t('paste.empty')
+    }
+  }
   async function onDrop(e: DragEvent) {
     e.preventDefault()
     dragging = false
+    clearPasteMessages()
     if (!app.running && !slicing && e.dataTransfer) {
       app.landingHandoffFailed = false
       addFiles(await filesFromDrop(e.dataTransfer))
@@ -129,6 +153,7 @@
     const input = e.currentTarget as HTMLInputElement
     if (input.files) {
       app.landingHandoffFailed = false
+      clearPasteMessages()
       addFiles(input.files)
     }
     input.value = ''
@@ -150,6 +175,8 @@
   const photoCount = $derived(analysed.filter((i) => i.analysis!.kind === 'photo').length)
 </script>
 
+<svelte:window onpaste={onPaste} />
+
 <div class="layout">
   <section class="main">
     <div class="hero-row">
@@ -168,6 +195,13 @@
       </div>
     {/if}
 
+    {#if pasteError}
+      <div class="handoff-error" role="alert">
+        <span>{pasteError}</span>
+        <button type="button" class="btn" onclick={() => (pasteError = null)}>{t('handoff.dismiss')}</button>
+      </div>
+    {/if}
+
     <div
       class="drop"
       class:dragging
@@ -181,6 +215,8 @@
         <div class="stack" style="flex: 1 1 320px">
           <h2>{t('drop.title')}</h2>
           <p class="muted">{t('drop.text')}</p>
+          <p class="paste-hint">{t('paste.hint')} <kbd>{pasteKey}</kbd> <kbd>V</kbd></p>
+          {#if pasteInfo}<span class="small" style="color: var(--accent-text)" role="status">{pasteInfo}</span>{/if}
           <div class="row" style="flex-wrap: wrap">
             <button type="button" class="btn btn-primary" onclick={() => fileInput.click()} disabled={app.running || slicing}>{t('drop.files')}</button>
             <button type="button" class="btn" onclick={() => folderInput.click()} disabled={app.running || slicing}>{t('drop.folder')}</button>
@@ -192,7 +228,7 @@
               {t('drop.grid')}
             </button>
             {#if app.items.length}
-              <button type="button" class="btn" onclick={clearItems} disabled={app.running || slicing}>{t('drop.clear')}</button>
+              <button type="button" class="btn" onclick={() => { clearPasteMessages(); clearItems() }} disabled={app.running || slicing}>{t('drop.clear')}</button>
             {/if}
           </div>
           <input bind:this={fileInput} class="sr-only" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff" onchange={onPick} tabindex="-1" aria-hidden="true" />
@@ -405,6 +441,10 @@
   .drop { border-radius: 24px; padding: 2px; background: linear-gradient(135deg, var(--accent) 0%, var(--line-2) 40%, var(--line-2) 70%, var(--brand-gold) 100%); transition: transform 0.15s; }
   .drop.dragging { transform: scale(1.01); background: var(--accent); }
   .drop-inner { border-radius: 22px; background: var(--sunken); padding: 32px; display: flex; flex-wrap: wrap; gap: 28px; align-items: center; }
+  .paste-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; }
+  .paste-hint kbd { padding: 3px 8px; border: 1px solid var(--line-3); border-bottom-width: 2px; border-radius: 6px; background: var(--surface-2); font: 500 12px 'Geist Mono', monospace; }
+  /* No keyboard to paste with on a phone or a tablet. */
+  @media (hover: none) and (pointer: coarse) { .paste-hint { display: none; } }
   .picked { flex: 1 1 260px; display: flex; flex-direction: column; gap: 10px; }
   .thumbs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
   .thumbs img { width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 8px; border: 1px solid var(--line-2); }
@@ -438,5 +478,7 @@
   .fold-body { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; }
   .budget > summary { font-size: 13px; color: var(--muted); }
   .budget > summary .value { font-family: 'Geist Mono', monospace; }
-  .fold > summary > * { white-space: nowrap; }
+  .fold > summary > :first-child { white-space: nowrap; }
+  /* The current value wraps in a narrow column instead of pushing the arrow out of the card. */
+  .fold > summary > :last-child { min-width: 0; text-align: right; text-wrap: balance; }
 </style>
