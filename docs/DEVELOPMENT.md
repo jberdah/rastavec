@@ -165,8 +165,8 @@ The public website is not published from this repository. A separate website rep
 this app at a chosen commit, mounts it under `/app/` next to the home page and the documentation,
 and deploys the whole site. After a release, update the commit there and publish from there.
 
-Do not run `npm run deploy` here to update the website: it uploads this app alone to the same
-Cloudflare Pages project, which replaces the whole site.
+Do not upload this app's `dist/` alone to the website's Cloudflare Pages project: it would replace
+the whole site.
 
 ## Local test material
 
