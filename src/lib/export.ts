@@ -4,6 +4,7 @@ import { EDITABLE_WEIGHT, FALSE_EDGE_WEIGHT, NODE_FLOOR, NODE_WEIGHT, PATH_FLOOR
 import { app, chosenTrial, clone, outputMetrics } from './store.svelte'
 import { browserBackend } from './engine/browser-backend'
 import { activeEdit, outputSvg } from './edit'
+import { copyText } from './clipboard.js'
 
 const r4 = (x: number | null) => (x === null ? '' : Math.round(x * 10000) / 10000)
 
@@ -78,4 +79,9 @@ export async function exportZip(items: Item[]) {
 
 export function downloadSvg(item: Item) {
   download(new Blob([outputSvg(item)], { type: 'image/svg+xml' }), `${item.name}.svg`)
+}
+
+/** Copy the SVG code, ready to paste in a code editor or a design tool. */
+export function copySvg(item: Item) {
+  return copyText(outputSvg(item))
 }

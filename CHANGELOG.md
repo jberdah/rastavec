@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Paste a copied image, or copied image files, on the import screen with Ctrl+V (⌘V on a Mac): no
+  need to save a screenshot first. A message explains what to do when there is no image to paste.
+- "Copy SVG" next to "Download SVG" puts the SVG code on the clipboard, edits included.
+
 ## 0.5.0-beta.7 — 2026-12-30
 
 ### Added
