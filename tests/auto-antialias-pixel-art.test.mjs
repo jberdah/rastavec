@@ -133,7 +133,7 @@ test('the many-shade exact grid is for pixel art only', async () => {
   assert.ok(!r.trials.some((trial) => trial.traceMethod === 'pixel-grid'), 'no grid of hundreds of colours on an anti-aliased icon')
 })
 
-test('many-colour images keep fine shade steps and skip anti-aliasing resolution', async () => {
+test('many-colour images skip anti-aliasing resolution and copies of their pixels', async () => {
   const width = 64, height = 64, data = new Uint8ClampedArray(width * height * 4)
   let seed = 1
   const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
@@ -144,9 +144,7 @@ test('many-colour images keep fine shade steps and skip anti-aliasing resolution
   const r = await vectorize(noise, settings, backend)
   assert.ok(analyze(noise).dominantColors > 400)
   assert.ok(!r.trials.some((trial) => trial.traceMethod === 'antialias-resolved'))
-  const scaled = r.trials.filter((trial) => (trial.traceScale ?? 1) > 1)
-  assert.ok(scaled.length > 0)
-  for (const trial of scaled) assert.equal(trial.params.layerDifference, 4)
+  assert.ok(!r.trials.some((trial) => !trial.traceMethod && (trial.traceScale ?? 1) > 1))
 })
 
 test('on pixel art an exact grid beats a nearly exact trace, whatever the score', () => {
@@ -180,18 +178,34 @@ test('Auto traces native pixel art exactly', async () => {
   }
 })
 
+test('Auto also traces tiny images from a smooth enlargement, and only those', async () => {
+  const icon = async (side) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="#2a9d8f"/>`
+      + [12, 17, 22, 27, 32].map((y) => `<path d="M12 ${y} L36 ${y + 4}" stroke="#fff" stroke-width="1.3"/>`).join('') + '</svg>'
+    const { data, info } = await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+    return { width: info.width, height: info.height, data: new Uint8ClampedArray(data) }
+  }
+  const tiny = await vectorize(await icon(48), settings, backend)
+  const enlarged = tiny.trials.find((trial) => trial.traceMethod === 'smoothly-enlarged')
+  assert.equal(enlarged.traceScale, 4)
+  assert.match(enlarged.svg, /^<svg\b[^>]*width="48" height="48"/)
+  // The thin lines survive there better than in the trace of the image as it is.
+  assert.ok(enlarged.metrics.detailDiff < tiny.trials[0].metrics.detailDiff, `${enlarged.metrics.detailDiff} against ${tiny.trials[0].metrics.detailDiff}`)
+  const larger = await vectorize(await icon(128), settings, backend)
+  assert.ok(!larger.trials.some((trial) => trial.traceMethod === 'smoothly-enlarged'))
+})
+
 test('Auto keeps small anti-aliased icons light and faithful', async () => {
-  // Before: an enlarged copy of every pixel, 1128 paths and 72 KB.
+  // Once an enlarged copy of every pixel: 1128 paths and 72 KB.
   const bear = await vectorize(await decode('grouping-corpus/kenney-bear'), settings, backend)
   const chosen = bear.trials[bear.chosen]
-  assert.equal(chosen.traceMethod, 'antialias-resolved')
-  assert.ok(chosen.metrics.paths <= 200, `${chosen.metrics.paths} paths`)
-  assert.ok(chosen.metrics.bytes <= 40 * 1024, `${chosen.metrics.bytes} bytes`)
+  assert.ok(chosen.metrics.paths <= 30, `${chosen.metrics.paths} paths`)
+  assert.ok(chosen.metrics.bytes <= 10 * 1024, `${chosen.metrics.bytes} bytes`)
   assert.ok(chosen.metrics.pctDiff < 1, `${chosen.metrics.pctDiff} % visibly different`)
   assert.match(chosen.svg, /^<svg\b[^>]*width="154" height="132"/)
-  // Before: 8548 paths and 532 KB for a 121 x 120 painted icon.
+  // A painted 121 x 120 icon, once 3380 squares and 217 KB: real shapes, visibly simplified in places.
   const spell = await vectorize(await decode('grouping-corpus/spell'), settings, backend)
   const spellChosen = spell.trials[spell.chosen]
-  assert.ok(spellChosen.metrics.bytes < 300 * 1024, `${spellChosen.metrics.bytes} bytes`)
-  assert.ok(spellChosen.metrics.pctDiff < 1, `${spellChosen.metrics.pctDiff} % visibly different`)
+  assert.ok(spellChosen.metrics.paths <= 200, `${spellChosen.metrics.paths} paths`)
+  assert.ok(spellChosen.metrics.pctDiff < 7, `${spellChosen.metrics.pctDiff} % visibly different`)
 })

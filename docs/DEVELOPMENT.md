@@ -106,24 +106,33 @@ The generated synthetic regression corpus and its limits are described in [CORPU
 - **Animation**: the editor supports editable group pivots, rotation and vertical-motion
   keyframes, role-based walk cycles, and looping sequences of vectorized poses with matching
   dimensions.
-- **Auto-tune**: when an image exceeds the difference threshold, or is heavy (above the size
-  budget if one is set, 400 KiB otherwise), a fixed grid of parameter sets is tried and the
-  lowest score wins. With `f = % diff + 0.01 × mean RGB error (/255)`, the score is
-  `f + f²/3 + 0.5 × false edges (%) + 1.5 × log2(bytes + 4096) − 0.6 × editable share`: false edges are
-  color steps rendered where the source is smooth (banding), the editable share is the part of
-  the image painted by gradients and exact round shapes (circles, ellipses…). There is no size budget by
-  default; when one is set, exceeding it adds a soft penalty and flags the result for review.
-  The weights come from a measured study (`scripts/score-study.mjs`). Auto also tests source-guided color refinements for flat
-  artwork: small per-fill corrections and a dominant-source-palette snap. Palette snapping is
-  retained only when visible difference and mean color error both improve without changing the
-  silhouette or path count. Same input + same config → byte-identical SVG.
-- For images up to 256 px on their longest side, the Auto and Pixel art presets also try
-  nearest-neighbour enlargement by 2 and 4 before tracing with the pixel preset. SVGs retain
-  their original display dimensions; the measured score and size budget still select the winner.
-  `traceScale` in the CLI report and exported config records the chosen factor. Custom presets and
-  disabled auto-tuning do not add these trials. The result can contain many more paths and take
-  longer to generate, edit and render; inspect its path count and size before use. The CSV includes
-  the factor as `trace_scale`.
+- **Auto-tune**: Auto traces the image with a few settings that differ on purpose, and the lowest
+  score wins. For colour artwork (`colorAlternatives` in `core.ts`): the preset, fewer small
+  regions, a cut-out, gradients fitted closely and gradients simplified; then small images with
+  their anti-aliasing resolved, images up to 100 px enlarged smoothly by 4, JPEG flat art with its
+  edges redrawn, hard-edged sprites pixel by pixel. Pixel art and the other presets keep the
+  previous grid of neighbouring settings.
+- **Score**: `detail difference + 0.5 × log2(points + 32) + 0.5 × log2(paths + 8) + 0.5 × false
+  edges (%) − 0.6 × editable share`. The detail difference compares the SVG drawn at twice the size
+  with the source enlarged smoothly (at the size of the source above 1 megapixel; pixel art keeps
+  its squares). At the size of the source a copy of its pixels is always exact, and used to win
+  over a better drawing. False edges are color steps rendered where the source is smooth (banding);
+  the editable share is the part of the image painted by gradients and exact shapes. There is no
+  size budget by default; when one is set, exceeding it adds 4 points per doubling and flags the
+  result for review. The difference threshold still uses the visible difference at the size of the
+  source: small images whose details are a pixel wide are often flagged.
+- `scripts/auto-bench.mjs` judges Auto from outside: it draws SVGs, traces the image and compares
+  each trial with the original drawing at four times the size. The weights and the list of trials
+  were set on 64 drawings, then checked on 103 others. `scripts/score-study*.mjs` is the study
+  behind the score of 0.5.0-beta.6.
+- Auto also tests source-guided color refinements for flat artwork: small per-fill corrections and
+  a dominant-source-palette snap, retained only when visible difference and mean color error both
+  improve without changing the silhouette or path count. Same input + same config → byte-identical
+  SVG.
+- For images up to 256 px on their longest side, the Pixel art preset, and Auto on pixel art, also
+  try nearest-neighbour enlargement by 2 and 4 before tracing. SVGs retain their original display
+  dimensions. `traceScale` in the CLI report and exported config records the chosen factor; the CSV
+  includes it as `trace_scale`. Custom presets and disabled auto-tuning do not add these trials.
 
 ## Localisation
 

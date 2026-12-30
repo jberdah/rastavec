@@ -63,8 +63,14 @@ export interface Metrics {
   /** Drawn pixels of the render over drawn pixels of the source: those off the source's most
    *  common colour, on white. Near 0 for an empty result; undefined when the source draws nothing. */
   inkKept?: number
+  /** RMS colour difference (0-255, over white and #202020) with the source enlarged smoothly, both
+   *  at twice the size (images up to a megapixel). Unlike `pctDiff` it tells a smooth outline from a
+   *  copy of the pixels. Missing in results measured before it existed. */
+  detailDiff?: number
   bytes: number
   paths: number
+  /** Points of all the path outlines: what the drawing costs to edit. */
+  nodes?: number
   embeddedRaster: boolean
 }
 
@@ -106,7 +112,7 @@ export interface Trial {
   /** Integer nearest-neighbour enlargement used before tracing (1 = original size). */
   traceScale?: number
   /** Identifies post-trace output variants such as pixel-grid or source-guided color correction. */
-  traceMethod?: 'pixel-grid' | 'experimental-gradients' | 'simple-gradients' | 'fill-calibrated' | 'palette-calibrated' | 'paths-merged' | 'shapes-edited' | 'antialias-resolved' | 'edges-redrawn'
+  traceMethod?: 'pixel-grid' | 'experimental-gradients' | 'simple-gradients' | 'fill-calibrated' | 'palette-calibrated' | 'paths-merged' | 'shapes-edited' | 'smoothly-enlarged' | 'antialias-resolved' | 'edges-redrawn'
   params: TraceParams
   svg: string
   /** Listed for comparison but never chosen automatically (see `choose`). */

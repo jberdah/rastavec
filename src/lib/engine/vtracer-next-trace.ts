@@ -16,15 +16,16 @@ export const SIMPLE_GRADIENT_TOLERANCE = 10
 export type NextConvert = (image: RGBAImage, params: TraceParams, binary: boolean, gradients: GradientMode) => Promise<string | { svg: string; report?: string }>
 
 /**
- * Options for one VTracer-Next call. The gradient route also keeps gentle gradients as bands
- * (otherwise the engine flattens them before it can fit anything). Shape detection only
+ * Options for one VTracer-Next call. Gentle gradients are kept as bands, never flattened to one mean
+ * color: a soft glow came out as a single flat patch (18 % visibly different, 2 % with bands), and
+ * the gradient route needs the bands to fit anything. Shape detection only
  * replaces outlines the engine has verified as exact shapes, so every color trace asks for it,
  * except traces of pixel art (`detectShapes: false`), whose round blobs are pixel clusters.
  */
 export const nextOptions = (params: TraceParams, binary: boolean, gradients: GradientMode) => ({
   ...optionsFor(params, binary),
   experimentalGradients: gradients !== false,
-  preserveGradients: gradients !== false,
+  preserveGradients: !binary,
   ...(gradients === 'simple' ? { gradientTolerance: SIMPLE_GRADIENT_TOLERANCE } : {}),
   detectShapes: !binary && params.detectShapes !== false,
 })

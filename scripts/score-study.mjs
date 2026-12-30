@@ -1,3 +1,5 @@
+// The study behind the score of 0.5.0-beta.6. The present score is judged by scripts/auto-bench.mjs.
+//
 // Study bench for the Auto-Tune score: runs the real Auto-Tune (real engine module) over a set
 // of images and records every trial with its metrics, plus two measures the score does not see
 // today:

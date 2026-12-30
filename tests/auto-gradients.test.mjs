@@ -31,14 +31,12 @@ test('Auto evaluates one same-engine gradient candidate for shaded opaque art ev
     const candidate = result.trials.find((trial) => trial.traceMethod === 'experimental-gradients')
     assert.ok(candidate)
     assert.equal(candidate.metrics.pctDiff, 0)
-    const native = result.trials.filter((trial) => !trial.traceMethod && (trial.traceScale ?? 1) === 1)
-    assert.deepEqual(candidate.params, native[choose(native, settings.auto.maxKB * 1024, { preferSimplicity: settings.auto.enabled })].params)
+    assert.equal(candidate.params.hierarchical, 'stacked')
+    assert.equal(candidate.params.layerDifference, 24, 'gradients are fitted over wide shade steps')
     assert.equal(result.trials.filter((trial) => trial.traceMethod === 'experimental-gradients').length, 1)
     assert.equal(result.trials[result.chosen], candidate)
     assert.equal(progress.at(-1), progress[0].split('/')[1] + '/' + progress[0].split('/')[1])
 
-    const flat = await vectorize(src, settings, backend, { analysis: { ...analysis, kind: 'flat' } })
-    assert.equal(flat.trials.some((trial) => trial.traceMethod === 'experimental-gradients'), false)
     const explicit = await vectorize(src, { ...settings, presetId: 'custom' }, backend, { analysis })
     assert.equal(explicit.trials.some((trial) => trial.traceMethod === 'experimental-gradients'), false)
 })
@@ -163,25 +161,26 @@ test('an antialiased fringe on the canvas border is an edge, not a translucent g
     assert.equal(strip.alpha, 'edges')
 })
 
-test('Auto compares gradients on flat-looking art only when it has smooth ramps', async () => {
+test('Auto compares gradients on flat-looking art too, and lists them only when it found one', async () => {
     const src = image(20, 20, () => [120, 100, 80, 255])
-    const analysis = { width: 20, height: 20, kind: 'flat', alpha: 'opaque', softPct: 0, transparentPct: 0, dominantColors: 8, gradient: 0.02, smoothRamps: 0.35, grayscale: false }
-    const backend = {
+    const analysis = { width: 20, height: 20, kind: 'flat', alpha: 'opaque', softPct: 0, transparentPct: 0, dominantColors: 8, gradient: 0.02, smoothRamps: 0.04, grayscale: false }
+    const backend = (found) => ({
       name: 'flat-ramps-test',
       async trace() { return '<svg/>' },
       async traceColorSource() { return '<svg data-gradient="off"/>' },
-      async traceColorSourceWithGradients() { return '<svg data-gradient="on"><linearGradient id="g"/></svg>' },
+      async traceColorSourceWithGradients() { return found ? '<svg data-gradient="on"><linearGradient id="g"/></svg>' : '<svg data-gradient="off"/>' },
       async rasterize(svg, w, h) {
         const data = new Uint8ClampedArray(w * h * 4)
         for (let i = 0; i < w * h; i++) data.set(svg.includes('data-gradient="on"') ? [120, 100, 80, 255] : [0, 0, 0, 255], i * 4)
         return { width: w, height: h, data }
       },
-    }
+    })
     const settings = { presetId: 'auto', params: DEFAULT_PARAMS, auto: { enabled: true, threshold: 3, maxKB: 400 } }
-    const ramps = await vectorize(src, settings, backend, { analysis })
-    assert.equal(ramps.trials[ramps.chosen].traceMethod, 'experimental-gradients')
-    const flat = await vectorize(src, settings, backend, { analysis: { ...analysis, smoothRamps: 0.04 } })
-    assert.equal(flat.trials.some((trial) => trial.traceMethod === 'experimental-gradients'), false)
+    // One shaded button on flat artwork barely shows in the analysis.
+    const shaded = await vectorize(src, settings, backend(true), { analysis })
+    assert.equal(shaded.trials[shaded.chosen].traceMethod, 'experimental-gradients')
+    const flat = await vectorize(src, settings, backend(false), { analysis })
+    assert.equal(flat.trials.some((trial) => /gradients/.test(trial.traceMethod ?? '')), false)
 })
 
 test('Auto fits gradients over stacked layers even when the hierarchy review picked a cutout', async () => {

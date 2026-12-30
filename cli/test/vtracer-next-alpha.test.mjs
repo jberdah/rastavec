@@ -111,7 +111,8 @@ test('Auto recovers a shaded landscape with weak gradient-analysis signal', asyn
   const auto = JSON.parse(autoRun.stdout).items[0]
   // Either gradient trial may win: fitted closely, or simplified (fewer shapes).
   assert.ok(['experimental-gradients', 'simple-gradients'].includes(auto.traceMethod), auto.traceMethod)
-  assert.ok(auto.metrics.pctDiff < baseline.metrics.pctDiff * 0.03,
-    `gradient Auto error ${auto.metrics.pctDiff}% should be under 3% of baseline ${baseline.metrics.pctDiff}%`)
+  // Close to the image, with far fewer shapes than one per shade.
+  assert.ok(auto.metrics.pctDiff < 0.5, `${auto.metrics.pctDiff}% visibly different`)
+  assert.ok(auto.metrics.paths <= 12, `${auto.metrics.paths} paths, ${baseline.metrics.paths} without gradients`)
   assert.match(readFileSync(auto.output, 'utf8'), /<linearGradient\b/)
 })

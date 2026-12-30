@@ -122,7 +122,7 @@ const fr = {
   'auto.threshold': "Seuil d'écart visible",
   'auto.maxSize': 'Budget de poids par SVG',
   'auto.noBudget': 'sans limite de poids',
-  'auto.score': 'score = écart visible (pénalisé plus fort quand il grandit) + 0,5 × faux contours dans les zones lisses + 1,5 par doublement du poids − 0,6 × part de dégradés et de formes exactes · un budget, s’il est fixé, ajoute 4 × son dépassement relatif',
+  'auto.score': 'score = écart de détail avec l’image agrandie en douceur + 0,5 par doublement du nombre de points et du nombre de tracés + 0,5 × faux contours dans les zones lisses − 0,6 × part de dégradés et de formes exactes · un budget, s’il est fixé, ajoute 4 par doublement au-delà',
 
   'params.title': 'Paramètres',
   'params.autoSummary': 'choisis pour chaque image',
@@ -251,6 +251,7 @@ const fr = {
   'trials.paletteCalibrated': 'Palette rapprochée',
   'trials.pathsMerged': 'Chemins adjacents fusionnés',
   'trials.antialiasResolved': 'Anticrénelage résolu en formes',
+  'trials.smoothlyEnlarged': 'Copie agrandie en douceur',
   'trials.edgesRedrawn': 'Contours redessinés',
   'trials.shapesEdited': 'Formes modifiées',
   'shapeEdit.title': 'Formes',
@@ -476,7 +477,7 @@ const en: Record<Key, Msg> = {
   'auto.threshold': 'Visible difference threshold',
   'auto.maxSize': 'SVG size budget',
   'auto.noBudget': 'no size limit',
-  'auto.score': 'score = visible difference (costs more as it grows) + 0.5 × false edges in smooth areas + 1.5 per doubling of the size − 0.6 × share of gradients and exact shapes · a budget, when set, adds 4 × its relative overshoot',
+  'auto.score': 'score = difference in detail from the smoothly enlarged image + 0.5 per doubling of the points and of the paths + 0.5 × false edges in smooth areas − 0.6 × share of gradients and exact shapes · a budget, when set, adds 4 per doubling above it',
 
   'params.title': 'Parameters',
   'params.autoSummary': 'picked for each image',
@@ -605,6 +606,7 @@ const en: Record<Key, Msg> = {
   'trials.paletteCalibrated': 'Palette refined',
   'trials.pathsMerged': 'Adjacent paths merged',
   'trials.antialiasResolved': 'Anti-aliasing resolved into shapes',
+  'trials.smoothlyEnlarged': 'Smoothly enlarged copy',
   'trials.edgesRedrawn': 'Redrawn edges',
   'trials.shapesEdited': 'Shapes edited',
   'shapeEdit.title': 'Shapes',
