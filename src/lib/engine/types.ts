@@ -58,7 +58,7 @@ export interface Metrics {
   edgePctDiff?: number
   /** % of pixels where the render shows a color step in an area the source keeps smooth (banding). */
   falseEdgePct?: number
-  /** Share (0-1) of the image painted by gradients or exact circles / ellipses the engine reported. */
+  /** Share (0-1) of the image painted by gradients or exact round shapes the engine reported. */
   editableShare?: number
   /** Drawn pixels of the render over drawn pixels of the source: those off the source's most
    *  common colour, on white. Near 0 for an empty result; undefined when the source draws nothing. */
@@ -71,12 +71,12 @@ export interface Metrics {
 /**
  * A fact the tracing engine knows about one `<path>` of its SVG, so later stages need not
  * re-derive it from path data. `index` is the path's ordinal in the document.
- * Only paths with something to say are listed: exact circles and ellipses, gradient paints, overlays.
+ * Only paths with something to say are listed: exact shapes, gradient paints, overlays.
  */
 export interface EngineShapeHint {
   index: number
-  kind: 'path' | 'circle' | 'ellipse' | 'crescent' | 'ring'
-  /** Centre, in viewBox units (circles and ellipses; a crescent's or ring's outer circle). */
+  kind: 'path' | 'circle' | 'ellipse' | 'crescent' | 'ring' | 'rect'
+  /** Centre, in viewBox units (circles, ellipses and rectangles; a crescent's or ring's outer circle). */
   cx?: number
   cy?: number
   /** Circle radius (a crescent's or ring's outer radius). */
@@ -89,6 +89,10 @@ export interface EngineShapeHint {
   rx?: number
   ry?: number
   rotation?: number
+  /** Rectangle sides (`width` runs along `rotation`) and the radius of its corners, 0 when sharp. */
+  width?: number
+  height?: number
+  radius?: number
   /** Gradient paint: the `id` of its element in the SVG. */
   gradient?: { id: string; type: 'linear' | 'radial'; stops: number; opaque: boolean }
   /** For a translucent gradient overlay: index of the opaque path it belongs to. */

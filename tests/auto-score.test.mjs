@@ -115,6 +115,10 @@ test('editable share counts gradient paths and exact shapes, not plain outlines 
   assert.equal(editableShare(svg, [{ index: 0, kind: 'path', gradient }, { index: 1, kind: 'path' }]), 0.5)
   const withCircle = editableShare(svg, [{ index: 0, kind: 'path', gradient }, { index: 2, kind: 'circle', cx: 75, cy: 50, r: 10 }])
   assert.ok(Math.abs(withCircle - (0.5 + Math.PI / 100)) < 1e-9)
+  // A gradient box counts; a flat one does not, or it would be worth as much as its gradient.
+  const box = { index: 2, kind: 'rect', cx: 75, cy: 50, width: 40, height: 20, radius: 10, rotation: 30 }
+  assert.ok(Math.abs(editableShare(svg, [{ ...box, gradient }]) - (800 - (4 - Math.PI) * 100) / 10_000) < 1e-9)
+  assert.equal(editableShare(svg, [box]), 0)
   // A translucent overlay sits on a shape that is already counted.
   assert.equal(editableShare(svg, [{ index: 0, kind: 'path', gradient }, { index: 3, kind: 'path', gradient: { ...gradient, id: 'o', opaque: false }, overlayOf: 0 }]), 0.5)
   // A hole is subtracted.

@@ -18,7 +18,7 @@ export type NextConvert = (image: RGBAImage, params: TraceParams, binary: boolea
 /**
  * Options for one VTracer-Next call. The gradient route also keeps gentle gradients as bands
  * (otherwise the engine flattens them before it can fit anything). Shape detection only
- * replaces outlines the engine has verified as circles, so every color trace asks for it,
+ * replaces outlines the engine has verified as exact shapes, so every color trace asks for it,
  * except traces of pixel art (`detectShapes: false`), whose round blobs are pixel clusters.
  */
 export const nextOptions = (params: TraceParams, binary: boolean, gradients: GradientMode) => ({
@@ -29,16 +29,51 @@ export const nextOptions = (params: TraceParams, binary: boolean, gradients: Gra
   detectShapes: !binary && params.detectShapes !== false,
 })
 
-/** Keep only the paths the engine has something to say about. */
-export function parseShapeHints(report: string): EngineShapeHint[] {
+const EXACT_KINDS = new Set<string>(['circle', 'ellipse', 'crescent', 'ring', 'rect'])
+
+/** Smallest rectangle, in square pixels of the source, kept as a shape: less is a speck. */
+const MIN_RECT_AREA = 16
+
+/**
+ * The shapes of a trace without the rectangles of a few source pixels: the engine calls every
+ * outline of four straight sides at right angles a rectangle, so also stray pixels, and in a copy
+ * enlarged `traceScale` times nearly each pixel. `undefined` when nothing is left.
+ */
+export function withoutSpecks(shapes: EngineShapeHint[] | undefined, traceScale: number): EngineShapeHint[] | undefined {
+  const least = MIN_RECT_AREA * traceScale ** 2
+  const kept = shapes?.flatMap((shape): EngineShapeHint[] => {
+    if (shape.kind !== 'rect' || (shape.width ?? 0) * (shape.height ?? 0) >= least) return [shape]
+    const { index, gradient, overlayOf, bounds } = shape
+    if (!gradient && overlayOf === undefined) return []
+    return [{ index, kind: 'path', ...(gradient ? { gradient } : {}), ...(overlayOf !== undefined ? { overlayOf } : {}), bounds }]
+  })
+  return kept?.length ? kept : undefined
+}
+
+/** Whether a rectangle is the plain background, which must stay out of the way of the shapes on it. */
+function isBackground(rect: EngineShapeHint, canvasWidth: number, canvasHeight: number): boolean {
+  const [x0, y0, x1, y1] = rect.bounds, slack = 0.5
+  return !rect.radius && x0 <= slack && y0 <= slack && x1 >= canvasWidth - slack && y1 >= canvasHeight - slack
+}
+
+/**
+ * Keep only the paths the engine has something to say about. A kind this version does not know is
+ * taken for a path. `rects: false` ignores rectangles, for traces where they are only pixels.
+ */
+export function parseShapeHints(report: string, { rects = true } = {}): EngineShapeHint[] {
   try {
-    const shapes = (JSON.parse(report) as { shapes?: EngineShapeHint[] }).shapes
+    const { shapes, width = 0, height = 0 } = JSON.parse(report) as { shapes?: EngineShapeHint[]; width?: number; height?: number }
     if (!Array.isArray(shapes)) return []
     return shapes
+      .map((shape): EngineShapeHint => {
+        const exact = EXACT_KINDS.has(shape.kind) && (shape.kind !== 'rect' || (rects && !isBackground(shape, width, height)))
+        return exact ? shape : { ...shape, kind: 'path' }
+      })
       .filter((shape) => shape.kind !== 'path' || shape.gradient !== undefined || shape.overlayOf !== undefined)
-      .map(({ index, kind, cx, cy, r, rx, ry, rotation, innerCx, innerCy, innerR, gradient, overlayOf, bounds }) => ({
+      .map(({ index, kind, cx, cy, r, rx, ry, rotation, width, height, radius, innerCx, innerCy, innerR, gradient, overlayOf, bounds }) => ({
         index, kind,
         ...(kind === 'circle' ? { cx, cy, r } : kind === 'ellipse' ? { cx, cy, rx, ry, rotation }
+          : kind === 'rect' ? { cx, cy, width, height, radius, rotation }
           : kind === 'crescent' || kind === 'ring' ? { cx, cy, r, innerCx, innerCy, innerR } : {}),
         ...(gradient ? { gradient } : {}), ...(overlayOf !== undefined ? { overlayOf } : {}), bounds,
       }))
@@ -67,7 +102,7 @@ export function withVTracerNext(
   const colorTrace = async (source: RGBAImage, params: TraceParams, withGradients: GradientMode) => {
     const result = await convert(source, params, false, withGradients)
     const svg = withViewport(typeof result === 'string' ? result : result.svg, source)
-    const shapes = typeof result === 'string' || !result.report ? [] : parseShapeHints(result.report)
+    const shapes = typeof result === 'string' || !result.report ? [] : parseShapeHints(result.report, { rects: params.detectShapes !== false })
     if (shapes.length) {
       hints.set(svg, shapes)
       if (hints.size > 16) hints.delete(hints.keys().next().value!)

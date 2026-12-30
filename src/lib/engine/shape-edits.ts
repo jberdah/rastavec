@@ -1,22 +1,27 @@
 // Per-shape editing of a traced SVG, driven by the engine's shape hints.
 //
-// The engine says which <path> is an exact circle or ellipse and which is painted by a gradient
+// The engine says which <path> is an exact shape and which is painted by a gradient
 // (see EngineShapeHint). That is enough to edit a shape by its parameters instead of its path
-// data: move or resize a circle, turn an ellipse, recolour a flat fill or a gradient stop.
+// data: move or resize a circle, turn an ellipse, round a rectangle's corners, recolour a flat fill or a gradient stop.
 // Everything here is a pure SVG-string rewrite: only attribute values change, so the markup
 // keeps the exact form the palette filters and the grouping pass expect.
 import type { EngineShapeHint } from './types'
 
-/** A change to one hinted shape. Geometry fields apply to circles and ellipses only. */
+/** A change to one hinted shape. Geometry fields apply to exact shapes only. */
 export interface ShapePatch {
   cx?: number
   cy?: number
   /** Circle radius. */
   r?: number
-  /** Ellipse semi-axes and rotation in degrees. */
+  /** Ellipse semi-axes. */
   rx?: number
   ry?: number
+  /** Rotation in degrees of an ellipse or a rectangle. */
   rotation?: number
+  /** Rectangle sides and corner radius (0 for sharp corners). */
+  width?: number
+  height?: number
+  radius?: number
   /** A crescent's or ring's inner circle. Moving the shape (cx, cy) moves both circles. */
   innerCx?: number
   innerCy?: number
@@ -40,6 +45,28 @@ export function ellipsePath(cx: number, cy: number, rx: number, ry: number, rota
   const at = (u: number, v: number) => `${round(cx + rx * u * cos - ry * v * sin)},${round(cy + rx * u * sin + ry * v * cos)}`
   const k = KAPPA
   return `M${at(1, 0)}C${at(1, k)} ${at(k, 1)} ${at(0, 1)}C${at(-k, 1)} ${at(-1, k)} ${at(-1, 0)}C${at(-1, -k)} ${at(-k, -1)} ${at(0, -1)}C${at(k, -1)} ${at(1, -k)} ${at(1, 0)}Z`
+}
+
+/** Largest corner radius a rectangle can have: half of its shorter side. */
+export const maxCornerRadius = (width: number, height: number) => Math.min(width, height) / 2
+
+/**
+ * A rectangle as the engine writes it: four lines, or four lines and four cubic arcs, clockwise from
+ * the start of its first side. A side taken up by its two corners is left out.
+ */
+export function rectPath(cx: number, cy: number, width: number, height: number, radius = 0, rotation = 0): string {
+  const angle = rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle)
+  const w = width / 2, h = height / 2, r = Math.min(Math.max(0, radius), maxCornerRadius(width, height))
+  const at = (u: number, v: number) => `${round(cx + u * cos - v * sin)},${round(cy + u * sin + v * cos)}`
+  if (r === 0) return `M${at(-w, -h)}L${at(w, -h)}L${at(w, h)}L${at(-w, h)}Z`
+  const k = r * (1 - KAPPA)
+  let d = `M${at(-w + r, -h)}`
+  // Each corner with the direction of the side before it; the next side runs a quarter turn further.
+  for (const [x, y, dx, dy] of [[w, -h, 1, 0], [w, h, 0, 1], [-w, h, -1, 0], [-w, -h, 0, -1]]) {
+    if ((dx === 0 ? height : width) - 2 * r > 1e-6) d += `L${at(x - dx * r, y - dy * r)}`
+    d += `C${at(x - dx * k, y - dy * k)} ${at(x - dy * k, y + dx * k)} ${at(x - dy * r, y + dx * r)}`
+  }
+  return d + 'Z'
 }
 
 /**
@@ -143,10 +170,18 @@ function ellipseBounds(cx: number, cy: number, rx: number, ry: number, rotation:
   return [cx - ex, cy - ey, cx + ex, cy + ey]
 }
 
+/** Axis-aligned bounds of a rectangle, its round corners taken into account. */
+function rectBounds(cx: number, cy: number, width: number, height: number, radius: number, rotation: number): [number, number, number, number] {
+  const angle = rotation * Math.PI / 180, cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle))
+  const u = width / 2 - radius, v = height / 2 - radius
+  const ex = u * cos + v * sin + radius, ey = u * sin + v * cos + radius
+  return [cx - ex, cy - ey, cx + ex, cy + ey]
+}
+
 /** What can be edited on a hinted shape. */
 export interface ShapeCapabilities {
   /**
-   * Circles, ellipses, crescents and rings can be moved and resized. Their overlays (pieces the
+   * Circles, ellipses, rectangles, crescents and rings can be moved and resized. Their overlays (pieces the
    * engine painted right over them: translucent glows, or the residual pieces of a crescent or
    * ring) follow them, unless one cannot (no path data, or a gradient shared with another path).
    */
@@ -176,7 +211,7 @@ export function editableShapes(svg: string, hints: EngineShapeHint[]): { hint: E
   // definition. Editing either edits the definition, so the pair is one entry: the first.
   const listed = new Set<string>()
   return hints.flatMap((hint) => {
-    if (hint.kind === 'path' && hint.gradient) {
+    if ((hint.kind === 'path' || hint.kind === 'rect') && hint.gradient) {
       if (listed.has(hint.gradient.id)) return []
       listed.add(hint.gradient.id)
     }
@@ -338,8 +373,8 @@ export function editShape(svg: string, hints: EngineShapeHint[], index: number, 
   let next: EngineShapeHint = { ...hint }
   let gradientShift: [number, number] | null = null
 
-  const geometryKeys = ['cx', 'cy', 'r', 'rx', 'ry', 'rotation', 'innerCx', 'innerCy', 'innerR'] as const
-  const reshapes = (['r', 'rx', 'ry', 'rotation', 'innerCx', 'innerCy', 'innerR'] as const).some((key) => patch[key] !== undefined && patch[key] !== hint[key])
+  const geometryKeys = ['cx', 'cy', 'r', 'rx', 'ry', 'rotation', 'width', 'height', 'radius', 'innerCx', 'innerCy', 'innerR'] as const
+  const reshapes = (['r', 'rx', 'ry', 'rotation', 'width', 'height', 'radius', 'innerCx', 'innerCy', 'innerR'] as const).some((key) => patch[key] !== undefined && patch[key] !== hint[key])
   if (capabilities.moveOnly && reshapes) return null
   if ((hint.kind === 'crescent' || hint.kind === 'ring') && geometryKeys.some((key) => patch[key] !== undefined)) {
     if (!capabilities.geometry || !/\bd="[^"]*"/.test(tag)) return null
@@ -360,15 +395,27 @@ export function editShape(svg: string, hints: EngineShapeHint[], index: number, 
   } else if (geometryKeys.some((key) => patch[key] !== undefined)) {
     if (!capabilities.geometry) return null
     const cx = patch.cx ?? hint.cx ?? 0, cy = patch.cy ?? hint.cy ?? 0
-    const rx = hint.kind === 'circle' ? patch.r ?? hint.r ?? 0 : patch.rx ?? hint.rx ?? 0
-    const ry = hint.kind === 'circle' ? rx : patch.ry ?? hint.ry ?? 0
-    const rotation = hint.kind === 'circle' ? 0 : patch.rotation ?? hint.rotation ?? 0
-    if (![cx, cy, rx, ry, rotation].every(Number.isFinite) || rx <= 0 || ry <= 0) return null
+    let d: string
+    if (hint.kind === 'rect') {
+      const width = patch.width ?? hint.width ?? 0, height = patch.height ?? hint.height ?? 0, rotation = patch.rotation ?? hint.rotation ?? 0
+      const wanted = patch.radius ?? hint.radius ?? 0
+      if (![cx, cy, width, height, wanted, rotation].every(Number.isFinite) || width <= 0 || height <= 0 || wanted < 0) return null
+      // Corners rounder than the sides allow stop at half of the shorter one.
+      const radius = Math.min(wanted, maxCornerRadius(width, height))
+      d = rectPath(cx, cy, width, height, radius, rotation)
+      next = { ...next, cx, cy, width, height, radius, rotation, bounds: rectBounds(cx, cy, width, height, radius, rotation) }
+    } else {
+      const rx = hint.kind === 'circle' ? patch.r ?? hint.r ?? 0 : patch.rx ?? hint.rx ?? 0
+      const ry = hint.kind === 'circle' ? rx : patch.ry ?? hint.ry ?? 0
+      const rotation = hint.kind === 'circle' ? 0 : patch.rotation ?? hint.rotation ?? 0
+      if (![cx, cy, rx, ry, rotation].every(Number.isFinite) || rx <= 0 || ry <= 0) return null
+      d = ellipsePath(cx, cy, rx, ry, rotation)
+      next = hint.kind === 'circle'
+        ? { ...next, cx, cy, r: rx, bounds: ellipseBounds(cx, cy, rx, rx, 0) }
+        : { ...next, cx, cy, rx, ry, rotation, bounds: ellipseBounds(cx, cy, rx, ry, rotation) }
+    }
     if (!/\bd="[^"]*"/.test(tag)) return null
-    tag = tag.replace(/\bd="[^"]*"/, `d="${ellipsePath(cx, cy, rx, ry, rotation)}"`)
-    next = hint.kind === 'circle'
-      ? { ...next, cx, cy, r: rx, bounds: ellipseBounds(cx, cy, rx, rx, 0) }
-      : { ...next, cx, cy, rx, ry, rotation, bounds: ellipseBounds(cx, cy, rx, ry, rotation) }
+    tag = tag.replace(/\bd="[^"]*"/, `d="${d}"`)
     const dx = cx - (hint.cx ?? cx), dy = cy - (hint.cy ?? cy)
     if (hint.gradient && (dx !== 0 || dy !== 0)) gradientShift = [dx, dy]
   }

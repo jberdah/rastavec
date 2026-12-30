@@ -83,9 +83,9 @@ function falseEdgePct(sourceFlat, renderFlat, width, height) {
   }
   return { falseEdgePct: 100 * falseEdges / (width * height), smoothPct: 100 * smooth / (width * height) }
 }
-/** Share of the viewBox painted by gradient paths or exact circles / ellipses. */
+/** Share of the viewBox painted by gradient paths or exact round shapes. */
 function editableShare(trial) {
-  const hints = (trial.shapes ?? []).filter((hint) => hint.overlayOf === undefined && (hint.kind !== 'path' || hint.gradient))
+  const hints = (trial.shapes ?? []).filter((hint) => hint.overlayOf === undefined && ((hint.kind !== 'path' && hint.kind !== 'rect') || hint.gradient))
   if (!hints.length) return 0
   const view = /\bviewBox="[-\d.]+[ ,]+[-\d.]+[ ,]+([\d.]+)[ ,]+([\d.]+)"/.exec(trial.svg)
   if (!view) return 0
@@ -136,6 +136,7 @@ for (const [index, file] of files.entries()) {
         gradients: (trial.svg.match(/<(?:linear|radial)Gradient\b/g) ?? []).length,
         circles: (trial.shapes ?? []).filter((hint) => hint.kind === 'circle').length,
         ellipses: (trial.shapes ?? []).filter((hint) => hint.kind === 'ellipse').length,
+        rects: (trial.shapes ?? []).filter((hint) => hint.kind === 'rect').length,
       })
     }
     results.push({ file, name: basename(file, extname(file)), width: src.width, height: src.height, kind: result.analysis?.kind, chosen: result.chosen, trials })

@@ -111,7 +111,7 @@ The generated synthetic regression corpus and its limits are described in [CORPU
   lowest score wins. With `f = % diff + 0.01 × mean RGB error (/255)`, the score is
   `f + f²/3 + 0.5 × false edges (%) + 1.5 × log2(bytes + 4096) − 0.6 × editable share`: false edges are
   color steps rendered where the source is smooth (banding), the editable share is the part of
-  the image painted by gradients and exact circles / ellipses. There is no size budget by
+  the image painted by gradients and exact round shapes (circles, ellipses…). There is no size budget by
   default; when one is set, exceeding it adds a soft penalty and flags the result for review.
   The weights come from a measured study (`scripts/score-study.mjs`). Auto also tests source-guided color refinements for flat
   artwork: small per-fill corrections and a dominant-source-palette snap. Palette snapping is

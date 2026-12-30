@@ -6,6 +6,7 @@ import { marginal, measureDegradation, restorable, restoreArtwork, type Degradat
 import { crop } from './slice'
 import { candidates, choose, computeMetrics, HEAVY_SVG_BYTES, MIN_INK_KEPT, prepare, score, type RGBAImage, type TraceBackend } from './core'
 import { editableShare } from './editable-share'
+import { withoutSpecks } from './vtracer-next-trace'
 import { calibrateSolidFills, snapSolidFillsToSourcePalette } from './fill-calibration'
 import { mergeAdjacentSameFillPaths } from './merge-adjacent-paths'
 import type { AutoTune, TraceParams, Trial } from './types'
@@ -156,7 +157,7 @@ export async function runTrial(src: RGBAImage, params: TraceParams, base: boolea
     : params.colormode === 'color' && backend.traceColorSource
       ? backend.traceColorSource(native, params)
     : backend.trace(prepare(input, params), params))
-  const shapes = backend.shapeHintsFor?.(svg)
+  const shapes = withoutSpecks(backend.shapeHintsFor?.(svg), traceScale)
   // Keep the enlarged viewBox and paths, but display/export at the original dimensions.
   if (traceScale !== 1) svg = svg.replace(/^(<svg\b[^>]*?)\bwidth="\d+"\s+height="\d+"/, `$1width="${src.width}" height="${src.height}"`)
   const render = await backend.rasterize(svg, src.width, src.height)
@@ -200,7 +201,7 @@ async function runResolvedTrial(resolved: RGBAImage, scale: number, src: RGBAIma
   params = { ...params, hierarchical: params.hierarchical ?? 'stacked' }
   const t0 = now()
   let svg = await backend.traceColorSource!(resolved, params)
-  const shapes = backend.shapeHintsFor?.(svg)
+  const shapes = withoutSpecks(backend.shapeHintsFor?.(svg), scale)
   svg = svg.replace(/^(<svg\b[^>]*?)\bwidth="\d+"\s+height="\d+"/, `$1width="${src.width}" height="${src.height}"`)
   const render = await backend.rasterize(svg, src.width, src.height)
   const metrics = { ...computeMetrics(referenceOf(src), render, svg), ...(shapes ? { editableShare: editableShare(svg, shapes) } : {}) }

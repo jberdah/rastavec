@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 const sharp = createRequire(new URL('../cli/package.json', import.meta.url))('sharp')
 const { buildSync } = createRequire(new URL('../cli/package.json', import.meta.url))('esbuild')
 const bundled = buildSync({ stdin: { contents: `export * from './src/lib/engine/shape-edits'; export { analyzeShapes, applyFilters, DEFAULT_FILTERS } from './src/lib/engine/palette'`, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node' }).outputFiles[0].text
-const { editShape, ellipsePath, crescentPath, ringPath, keepRing, translatePath, overlayKind, shapeCapabilities, analyzeShapes, applyFilters, DEFAULT_FILTERS } = await import(`data:text/javascript;base64,${Buffer.from(bundled).toString('base64')}`)
+const { editShape, editableShapes, ellipsePath, crescentPath, rectPath, ringPath, keepRing, translatePath, overlayKind, shapeCapabilities, analyzeShapes, applyFilters, DEFAULT_FILTERS } = await import(`data:text/javascript;base64,${Buffer.from(bundled).toString('base64')}`)
 
 // Engine-style output: a background, a flat circle, a gradient-painted ellipse with one overlay.
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120">
@@ -379,3 +379,59 @@ test('only a translucent gradient overlay is a glow; other overlays are pieces a
   assert.ok(editShape(glowed(gradient), glowHints(true), 0, { r: 25 }))
 })
 
+test('a rectangle path is the engine construction, sharp or with round corners', () => {
+  assert.equal(rectPath(60, 50, 80, 40), 'M20,30L100,30L100,70L20,70Z')
+  assert.equal(rectPath(60, 50, 80, 40, 10), 'M30,30L90,30C95.52,30 100,34.48 100,40L100,60C100,65.52 95.52,70 90,70L30,70C24.48,70 20,65.52 20,60L20,40C20,34.48 24.48,30 30,30Z')
+  // A pill has no straight part at its ends: those sides are left out, the four arcs stay.
+  const pill = rectPath(60, 50, 80, 40, 20)
+  assert.deepEqual([(pill.match(/L/g) ?? []).length, (pill.match(/C/g) ?? []).length], [2, 4], pill)
+  assert.equal(rectPath(60, 50, 80, 40, 99), pill, 'corners stop at half of the shorter side')
+  assert.equal(rectPath(60, 50, 80, 40, 0, 90), 'M80,10L80,90L40,90L40,10Z')
+})
+
+test('a rectangle is moved, resized, rounded and turned by its parameters', async () => {
+  const card = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120">
+<path d="M0,0H200V120H0Z" fill="#ffffff"/>
+<path d="${rectPath(60, 50, 80, 40, 6)}" fill="#1f6feb"/>
+</svg>`
+  const hints = [{ index: 1, kind: 'rect', cx: 60, cy: 50, width: 80, height: 40, radius: 6, rotation: 0, bounds: [20, 30, 100, 70] }]
+  assert.deepEqual(shapeCapabilities(card, hints, 1), { geometry: true, fill: '#1f6feb' })
+
+  const moved = editShape(card, hints, 1, { cx: 120, cy: 60, fill: '#00AA00' })
+  assert.deepEqual(moved.hints[0], { ...hints[0], cx: 120, cy: 60, bounds: [80, 40, 160, 80] })
+  assert.ok(moved.svg.includes(`d="${rectPath(120, 60, 80, 40, 6)}" fill="#00aa00"`))
+  assert.deepEqual(await pixel(moved.svg, 150, 60), [0, 170, 0])
+  assert.deepEqual(await pixel(moved.svg, 30, 50), [255, 255, 255], 'the old place is uncovered')
+
+  const wider = editShape(card, hints, 1, { width: 100, height: 20 })
+  assert.deepEqual(wider.hints[0].bounds, [10, 40, 110, 60])
+  assert.equal(wider.hints[0].radius, 6, 'the corners keep their radius while it fits')
+  assert.equal(editShape(card, hints, 1, { height: 8 }).hints[0].radius, 4, 'and shrink with the shorter side')
+  assert.equal(editShape(card, hints, 1, { radius: 500 }).hints[0].radius, 20)
+  assert.ok(editShape(card, hints, 1, { radius: 0 }).svg.includes(`d="${rectPath(60, 50, 80, 40)}"`))
+
+  const turned = editShape(card, hints, 1, { rotation: 90, radius: 0 })
+  assert.deepEqual(turned.hints[0].bounds.map((value) => Math.round(value * 100) / 100), [40, 10, 80, 90])
+  assert.deepEqual(await pixel(turned.svg, 60, 15), [31, 111, 235])
+  // Round corners do not stick out as far as sharp ones once turned.
+  const pill = editShape(card, hints, 1, { rotation: 45, radius: 20 }).hints[0].bounds
+  assert.ok(Math.abs(pill[2] - (60 + 20 * Math.SQRT1_2 + 20)) < 1e-9, `${pill}`)
+
+  for (const patch of [{ width: 0 }, { height: -4 }, { radius: -1 }, { rotation: NaN }]) assert.equal(editShape(card, hints, 1, patch), null, JSON.stringify(patch))
+})
+
+test('a rectangle painted by a gradient takes it along, and layers sharing one are listed once', () => {
+  const gradient = { id: 'g', type: 'linear', stops: 2, opaque: true }
+  const banner = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120" viewBox="0 0 200 120">
+<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="20" y1="50" x2="100" y2="50"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+<path d="${rectPath(60, 50, 80, 40)}" fill="url(#g)"/>
+<path d="${rectPath(60, 60, 80, 20)}" fill="url(#g)"/>
+</svg>`
+  const rect = (index, cy, height) => ({ index, kind: 'rect', cx: 60, cy, width: 80, height, radius: 0, rotation: 0, gradient, bounds: [20, cy - height / 2, 100, cy + height / 2] })
+  const alone = editShape(banner.replace(/<path[^>]*M20,50[^>]*\/>\n/, ''), [rect(0, 50, 40)], 0, { cx: 90 })
+  assert.match(alone.svg, /x1="50" y1="50" x2="130" y2="50"/)
+  const pair = [rect(0, 50, 40), rect(1, 60, 20)]
+  const listed = editableShapes(banner, pair)
+  assert.deepEqual(listed.map((entry) => entry.hint.index), [0])
+  assert.equal(listed[0].capabilities.geometry, false, 'moving one would repaint the other')
+})
