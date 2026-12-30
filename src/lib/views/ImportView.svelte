@@ -478,5 +478,7 @@
   .fold-body { display: flex; flex-direction: column; gap: 14px; padding-top: 14px; }
   .budget > summary { font-size: 13px; color: var(--muted); }
   .budget > summary .value { font-family: 'Geist Mono', monospace; }
-  .fold > summary > * { white-space: nowrap; }
+  .fold > summary > :first-child { white-space: nowrap; }
+  /* The current value wraps in a narrow column instead of pushing the arrow out of the card. */
+  .fold > summary > :last-child { min-width: 0; text-align: right; text-wrap: balance; }
 </style>
