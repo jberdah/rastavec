@@ -1,6 +1,7 @@
 <script lang="ts">
   // Lists the shapes the engine recognised in the chosen trace and edits the selected one by
-  // its parameters: centre and radius of a circle, axes and rotation of an ellipse, flat fill
+  // its parameters: centre and radius of a circle, axes and rotation of an ellipse, sides and
+  // corner radius of a rectangle, flat fill
   // or gradient stop colours.
   import { editableShapes, overlayKind, type ShapePatch } from '../engine/shape-edits'
   import type { EngineShapeHint } from '../engine/types'
@@ -22,7 +23,7 @@
   const entries = $derived(editableShapes(svg, shapes))
   const current = $derived(entries.find((entry) => entry.hint.index === selected) ?? null)
   const label = (hint: EngineShapeHint) =>
-    hint.overlayOf !== undefined ? (overlayKind(hint) === 'glow' ? t('shapeEdit.overlay') : t('shapeEdit.piece')) : hint.kind === 'circle' ? t('shapeEdit.circle') : hint.kind === 'ellipse' ? t('shapeEdit.ellipse') : hint.kind === 'crescent' ? t('shapeEdit.crescent') : hint.kind === 'ring' ? t('shapeEdit.ring') : t('shapeEdit.gradientRegion')
+    hint.overlayOf !== undefined ? (overlayKind(hint) === 'glow' ? t('shapeEdit.overlay') : t('shapeEdit.piece')) : hint.kind === 'path' ? t('shapeEdit.gradientRegion') : t(`shapeEdit.${hint.kind}`)
   // Layer names like a vector editor: "Circle 1", "Ellipse 2"…, numbered per kind in paint order.
   const names = $derived.by(() => {
     const counts = new Map<string, number>()
@@ -46,10 +47,15 @@
       return [...centre, { key: 'r', value: hint.r } as const, { key: 'innerCx', value: hint.innerCx } as const,
         { key: 'innerCy', value: hint.innerCy } as const, { key: 'innerR', value: hint.innerR } as const]
     }
+    if (hint.kind === 'rect') {
+      return [...centre, { key: 'width', value: hint.width } as const, { key: 'height', value: hint.height } as const,
+        { key: 'radius', value: hint.radius } as const, { key: 'rotation', value: hint.rotation } as const]
+    }
     return hint.kind === 'circle'
       ? [...centre, { key: 'r', value: hint.r } as const]
       : [...centre, { key: 'rx', value: hint.rx } as const, { key: 'ry', value: hint.ry } as const, { key: 'rotation', value: hint.rotation } as const]
   })
+  const MINIMUM: Partial<Record<keyof ShapePatch, number>> = { r: 1, rx: 1, ry: 1, innerR: 1, width: 1, height: 1, radius: 0 }
   function setNumber(key: keyof ShapePatch, input: HTMLInputElement, shown: number) {
     const raw = input.value
     const value = Number(raw)
@@ -85,7 +91,7 @@
       <div class="grid">
         {#each fields as field (field.key)}
           <label class="num"><span class="muted tiny">{t(`shapeEdit.${field.key}`)}</span>
-            <input type="number" step="1" min={field.key === 'r' || field.key === 'rx' || field.key === 'ry' || field.key === 'innerR' ? 1 : undefined} value={Math.round((field.value ?? 0) * 10) / 10} onchange={(e) => setNumber(field.key, e.currentTarget, Math.round((field.value ?? 0) * 10) / 10)} />
+            <input type="number" step="1" min={MINIMUM[field.key]} value={Math.round((field.value ?? 0) * 10) / 10} onchange={(e) => setNumber(field.key, e.currentTarget, Math.round((field.value ?? 0) * 10) / 10)} />
           </label>
         {/each}
       </div>

@@ -2,18 +2,19 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'vite'
 
-test('quality score accounts for average color error as well as visible outliers and size', async () => {
+test('quality score adds up fidelity, points, paths and false edges', async () => {
   const server = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
   try {
     const { score } = await server.ssrLoadModule('/src/lib/engine/core.ts')
-    // f = 0.5 + 0.01 * 3 visible and color difference, f²/3 for its growth, 1.5 per doubling of the size.
-    const base = { pctDiff: 0.5, rgbWhite: 2, rgbDark: 4, bytes: 4096 }
-    const fidelity = 0.53 + 0.53 * 0.53 / 3
-    assert.ok(Math.abs(score(base) - (fidelity + 1.5 * 13)) < 1e-9)
-    // Banding costs, recovered gradients and shapes pay, and a heavier file costs by its ratio.
+    // Half a point per doubling of the points (from 32) and of the paths (from 8).
+    const base = { detailDiff: 5, nodes: 96, paths: 24, pctDiff: 0.5, rgbWhite: 2, rgbDark: 4, bytes: 4096 }
+    assert.ok(Math.abs(score(base) - (5 + 0.5 * 7 + 0.5 * 5)) < 1e-9)
+    // Results saved before the detail measure existed fall back on their mean colour error.
+    assert.ok(Math.abs(score({ ...base, detailDiff: undefined }) - score(base) + 2) < 1e-9)
+    // Banding costs, recovered gradients and shapes pay, and the size in bytes does not count by itself.
     assert.ok(Math.abs(score({ ...base, falseEdgePct: 2 }) - score(base) - 1) < 1e-9)
     assert.ok(Math.abs(score({ ...base, editableShare: 0.5 }) - score(base) + 0.3) < 1e-9)
-    assert.ok(Math.abs(score({ ...base, bytes: 3 * 4096 }) - score(base) - 1.5) < 1e-9)
+    assert.equal(score({ ...base, bytes: 3 * 4096 }), score(base))
   } finally {
     await server.close()
   }

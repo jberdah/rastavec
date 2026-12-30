@@ -1,10 +1,10 @@
 import { outputQueue } from './measurement-queue.js'
-import { alphaStats, computeMetrics, type RGBAImage } from './engine/core'
+import { alphaStats, keepSquarePixels, type RGBAImage } from './engine/core'
 import { forgetEdits, outputSvg } from './edit'
 import { browserBackend, decodeFile, previewUrlFor, toPngFile } from './engine/browser-backend'
 import { crop, keyBackground, sliceGrid, sliceSheet, type GridSliceOptions } from './engine/slice'
 import { analyze } from './engine/analyze'
-import { vectorize, VectorizationCancelled, type VectorizeResult, type VectorizeSettings } from './engine/vectorize'
+import { measureSvg as measureAgainst, vectorize, VectorizationCancelled, type VectorizeResult, type VectorizeSettings } from './engine/vectorize'
 import { createVectorizationWorkerPool, type VectorizationWorkerPool } from './engine/vectorization-worker-client'
 import { selectTraceBackend, type TraceEngine } from './engine/web-trace-engine'
 import type { Item, TraceParams } from './engine/types'
@@ -18,7 +18,8 @@ export async function measureSvg(item: Item, svg: string) {
   await ensureAnalysis(item)
   const src = sources.get(item.id)
   if (!src) return null
-  return computeMetrics(src, await browserBackend.rasterize(svg, src.width, src.height), svg)
+  if (item.analysis?.kind === 'pixel') keepSquarePixels(src)
+  return (await measureAgainst(src, svg, browserBackend)).metrics
 }
 
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i

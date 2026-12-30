@@ -4,11 +4,12 @@
 import { analyze, cleanSource, photographic, recommend, type Analysis, type NoteCode } from './analyze'
 import { marginal, measureDegradation, restorable, restoreArtwork, type Degradation } from './degradation'
 import { crop } from './slice'
-import { candidates, choose, computeMetrics, HEAVY_SVG_BYTES, MIN_INK_KEPT, prepare, score, type RGBAImage, type TraceBackend } from './core'
+import { candidates, choose, colorAlternatives, computeMetrics, detailDiff, detailScale, enlargeCubic, HEAVY_SVG_BYTES, keepSquarePixels, MIN_INK_KEPT, prepare, score, type RGBAImage, type TraceBackend } from './core'
 import { editableShare } from './editable-share'
+import { withoutSpecks } from './vtracer-next-trace'
 import { calibrateSolidFills, snapSolidFillsToSourcePalette } from './fill-calibration'
 import { mergeAdjacentSameFillPaths } from './merge-adjacent-paths'
-import type { AutoTune, TraceParams, Trial } from './types'
+import type { AutoTune, Metrics, TraceParams, Trial } from './types'
 import { presetById } from './presets'
 import { tracePixelGrid } from './pixel-grid'
 import { needsHierarchyReview } from './hierarchy-review'
@@ -34,34 +35,24 @@ export interface VectorizeResult {
   failedTrials: { traceScale: number; message: string }[]
 }
 
-/** Share of smooth ramps (Analysis.smoothRamps) from which flat-looking art gets gradient trials. */
-export const GENTLE_GRADIENT_RAMPS = 0.1
-
 /** Above this many pixels, gradient trials run only when a reduced probe shows they help. */
 export const GRADIENT_PROBE_PIXELS = 1_000_000
 const PROBE_MAX_PIXELS = 256 * 1024
 
 const HAS_GRADIENT = /<(?:linear|radial)Gradient[\s/>]/
 
-/** Score points by which the gradient trace must beat the winner on the reduced copy. Measured
- *  against the full trials, the probe's predicted gain is off by 0.1-0.2 points either way: a
- *  detailed logo (gradients lose by 0.13 at full size, the probe sees a 0.07 gain) and clean
- *  single gradients on large canvases (they win by 0.25-0.6, the probe sees 0.17-0.48). A wrong
+/** Score points by which the gradient trace must beat the winner on the reduced copy. A wrong
  *  "yes" only costs time, a wrong "no" loses a gradient, so the margin stays small. */
 const GRADIENT_PROBE_MARGIN = 0.1
 
 /** True when, on the reduced copy, the simple-gradient trace actually contains a gradient and
  *  beats the current winner's own configuration on Auto's score by GRADIENT_PROBE_MARGIN: the
- *  comparison the full trials would face. Traces of a reduced copy are lighter, and the size floor
- *  of the score would flatten their difference, so both are first scaled to the winner's weight. */
+ *  comparison the full trials would face. */
 async function gradientsWin(src: RGBAImage, winner: Trial, params: TraceParams, backend: TraceBackend, yieldControl: () => Promise<void>): Promise<boolean> {
   const plain = await runTrial(src, winner.params, false, backend)
   await yieldControl()
   const fitted = await runTrial(src, params, false, backend, 1, 'simple')
-  if (!HAS_GRADIENT.test(fitted.svg)) return false
-  const weight = winner.metrics.bytes / Math.max(1, plain.metrics.bytes)
-  const atFullSize = (trial: Trial) => score({ ...trial.metrics, bytes: trial.metrics.bytes * weight })
-  return atFullSize(fitted) < atFullSize(plain) - GRADIENT_PROBE_MARGIN
+  return HAS_GRADIENT.test(fitted.svg) && fitted.score < plain.score - GRADIENT_PROBE_MARGIN
 }
 
 /** Side of the sample cleaned first when the evidence of artifacts is thin, and the image size from which it is worth it. */
@@ -125,6 +116,25 @@ function enlarge(src: RGBAImage, scale: number): RGBAImage {
   return { width, height, data }
 }
 
+/** Enlarged with its edges kept soft, colours weighted by their alpha: details one or two pixels
+ *  wide become wide enough for the tracer, without turning into staircases. */
+function enlargeSmoothly(src: RGBAImage, scale: number): RGBAImage {
+  const { width: w, height: h } = src
+  const weighted = new Float32Array(src.data.length)
+  for (let i = 0; i < weighted.length; i += 4) {
+    const a = src.data[i + 3]
+    weighted[i] = src.data[i] * a; weighted[i + 1] = src.data[i + 1] * a; weighted[i + 2] = src.data[i + 2] * a; weighted[i + 3] = a
+  }
+  const large = enlargeCubic(weighted, w, h, 4, scale)
+  const data = new Uint8ClampedArray(large.length)
+  for (let i = 0; i < data.length; i += 4) {
+    const a = Math.min(255, large[i + 3])
+    if (a < 0.5) continue
+    data[i] = large[i] / a; data[i + 1] = large[i + 1] / a; data[i + 2] = large[i + 2] / a; data[i + 3] = a
+  }
+  return { width: w * scale, height: h * scale, data }
+}
+
 // Pixels under the alpha floor are invisible, but a native color trace would still turn each
 // stray one (lossy alpha, a halo left by a cut-out) into a path of its own: hundreds of them on
 // some logos. The same source is traced many times, so the cleaned copy is kept with it.
@@ -146,6 +156,25 @@ function withAlphaFloor(src: RGBAImage, floor: number): RGBAImage {
   return result
 }
 
+/** The same drawing, displayed at another size: every renderer then draws its curves at that size. */
+const displayedAt = (svg: string, width: number, height: number) => svg.replace(/<svg\b[^>]*>/, (tag) => {
+  const w = /\swidth="([\d.]+)(?:px)?"/.exec(tag), h = /\sheight="([\d.]+)(?:px)?"/.exec(tag)
+  if (!w || !h) return tag
+  const sized = tag.replace(w[0], ` width="${width}"`).replace(h[0], ` height="${height}"`)
+  return /\sviewBox=/.test(tag) ? sized : sized.replace(/^<svg/, `<svg viewBox="0 0 ${w[1]} ${h[1]}"`)
+})
+
+/** Fidelity of an SVG to its source, with the closer look (`detailDiff`) the score relies on. */
+export async function measureSvg(src: RGBAImage, svg: string, backend: Pick<TraceBackend, 'rasterize'>): Promise<{ render: RGBAImage; metrics: Metrics }> {
+  const reference = referenceOf(src)
+  const { width, height } = reference
+  const render = await backend.rasterize(svg, width, height)
+  const metrics = computeMetrics(reference, render, svg)
+  const scale = detailScale(reference)
+  const detail = detailDiff(reference, scale === 1 ? render : await backend.rasterize(displayedAt(svg, width * scale, height * scale), width * scale, height * scale))
+  return { render, metrics: detail === undefined ? metrics : { ...metrics, detailDiff: detail } }
+}
+
 export async function runTrial(src: RGBAImage, params: TraceParams, base: boolean, backend: TraceBackend, traceScale = 1, experimentalGradients: boolean | 'simple' = false): Promise<Trial> {
   params = { ...params, hierarchical: params.hierarchical ?? 'stacked' }
   const t0 = now()
@@ -156,19 +185,17 @@ export async function runTrial(src: RGBAImage, params: TraceParams, base: boolea
     : params.colormode === 'color' && backend.traceColorSource
       ? backend.traceColorSource(native, params)
     : backend.trace(prepare(input, params), params))
-  const shapes = backend.shapeHintsFor?.(svg)
+  const shapes = withoutSpecks(backend.shapeHintsFor?.(svg), traceScale)
   // Keep the enlarged viewBox and paths, but display/export at the original dimensions.
   if (traceScale !== 1) svg = svg.replace(/^(<svg\b[^>]*?)\bwidth="\d+"\s+height="\d+"/, `$1width="${src.width}" height="${src.height}"`)
-  const render = await backend.rasterize(svg, src.width, src.height)
-  const metrics = { ...computeMetrics(referenceOf(src), render, svg), ...(shapes ? { editableShare: editableShare(svg, shapes) } : {}) }
+  const metrics = { ...(await measureSvg(src, svg, backend)).metrics, ...(shapes ? { editableShare: editableShare(svg, shapes) } : {}) }
   return { base, params: { ...params }, traceScale, ...(experimentalGradients ? { traceMethod: experimentalGradients === 'simple' ? 'simple-gradients' as const : 'experimental-gradients' as const } : {}), svg, ...(shapes ? { shapes } : {}), metrics, score: score(metrics), ms: now() - t0 }
 }
 
 async function runPixelGridTrial(src: RGBAImage, svg: string, backend: TraceBackend): Promise<Trial | null> {
   const t0 = now()
   try {
-    const rendered = await backend.rasterize(svg, src.width, src.height)
-    const metrics = computeMetrics(referenceOf(src), rendered, svg)
+    const { metrics } = await measureSvg(src, svg, backend)
     return { base: false, params: { ...presetById('pixel').params }, traceScale: 1, traceMethod: 'pixel-grid', svg, metrics, score: score(metrics), ms: now() - t0 }
   } catch {
     // An optional exact-grid candidate must not discard valid VTracer trials.
@@ -181,6 +208,10 @@ async function runPixelGridTrial(src: RGBAImage, svg: string, backend: TraceBack
 // small icon stayed visibly off). The traced side is capped, which costs time and memory:
 // 8x up to 192 px, then less (6x at 256 px, the largest enlarged trace).
 const antialiasScale = (long: number) => Math.max(4, Math.min(8, Math.floor(1536 / long)))
+/** Longest side up to which a smoothly enlarged copy is traced too. On icons of 32 to 96 px it wins about
+ *  half of the time; from 128 px it mostly added paths. */
+const SMOOTH_ENLARGED_SIDE = 100
+const SMOOTH_ENLARGED_SCALE = 4
 /** Share of visible pixels that must be anti-aliasing mixes before that trace is worth a try. */
 const MIN_ANTIALIAS_SHARE = 0.01
 /** Visible difference (%) up to which a trace with redrawn edges stands for the drawing: 4.2 at most
@@ -196,14 +227,13 @@ const MANY_COLOURS = 400
 // Native color trace of the source with each anti-aliasing mix split into its two flat colours
 // at sub-pixel precision (see antialias-resolve.ts). Displayed at the original size like the
 // other enlarged traces.
-async function runResolvedTrial(resolved: RGBAImage, scale: number, src: RGBAImage, params: TraceParams, backend: TraceBackend, traceMethod: 'antialias-resolved' | 'edges-redrawn'): Promise<Trial> {
+async function runResolvedTrial(resolved: RGBAImage, scale: number, src: RGBAImage, params: TraceParams, backend: TraceBackend, traceMethod: 'antialias-resolved' | 'edges-redrawn' | 'smoothly-enlarged'): Promise<Trial> {
   params = { ...params, hierarchical: params.hierarchical ?? 'stacked' }
   const t0 = now()
   let svg = await backend.traceColorSource!(resolved, params)
-  const shapes = backend.shapeHintsFor?.(svg)
+  const shapes = withoutSpecks(backend.shapeHintsFor?.(svg), scale)
   svg = svg.replace(/^(<svg\b[^>]*?)\bwidth="\d+"\s+height="\d+"/, `$1width="${src.width}" height="${src.height}"`)
-  const render = await backend.rasterize(svg, src.width, src.height)
-  const metrics = { ...computeMetrics(referenceOf(src), render, svg), ...(shapes ? { editableShare: editableShare(svg, shapes) } : {}) }
+  const metrics = { ...(await measureSvg(src, svg, backend)).metrics, ...(shapes ? { editableShare: editableShare(svg, shapes) } : {}) }
   return { base: false, params: { ...params }, traceScale: scale, traceMethod, svg, ...(shapes ? { shapes } : {}), metrics, score: score(metrics), ms: now() - t0 }
 }
 
@@ -245,7 +275,6 @@ export async function vectorize(
       }
     }
   }
-  const reference = referenceOf(src)
   let base = { ...settings.params }
   let notes: NoteCode[] | undefined
   if (settings.presetId === 'auto') {
@@ -259,16 +288,20 @@ export async function vectorize(
   const maxBytes = Math.max(0, auto.maxKB) * 1024
   const heavyBytes = maxBytes > 0 ? maxBytes : HEAVY_SVG_BYTES
   const nativeColor = base.colormode === 'color' && !!backend.traceColorSource
+  const pixelArt = settings.presetId === 'pixel' || analysis.kind === 'pixel'
+  if (pixelArt) keepSquarePixels(referenceOf(src))
+  // Artwork the engine traces in color directly: Auto compares a few traces that differ on purpose
+  // (see `colorAlternatives`) instead of neighbours of the first one or enlarged copies of the pixels.
+  const distinct = settings.presetId === 'auto' && nativeColor && !pixelArt
   const transparent = !nativeColor && src.data.some((v, k) => (k & 3) === 3 && v < 255)
-  const grid = candidates(base, { transparent, includeHighSilhouetteCut: settings.presetId === 'auto' })
+  const grid = distinct ? [] : candidates(base, { transparent, includeHighSilhouetteCut: settings.presetId === 'auto' })
   const small = Math.max(src.width, src.height) <= 256
-  let pixelScales = (settings.presetId === 'auto' || settings.presetId === 'pixel') && small ? [2, 4] : []
+  const pixelScales = !distinct && (settings.presetId === 'auto' || settings.presetId === 'pixel') && small ? [2, 4] : []
   // Enlarged traces copy every source pixel. Pixel art keeps each shade apart; on other artwork
   // with a moderate palette that turns every anti-aliasing ramp into one thin layer per shade
   // (8548 paths, 532 KB for a 121 x 120 icon). Merging shades 16 apart, as the flat preset does,
   // keeps the edges. Images with many colours (noise, photos) keep fine steps.
   const fewColours = analysis.dominantColors <= MANY_COLOURS
-  const pixelArt = settings.presetId === 'pixel' || analysis.kind === 'pixel'
   // On pixel art the enlarged staircase must stay a staircase: shape detection fitted "circles"
   // on pixel clusters (3 on a 32 px wizard) and its editable-share bonus outscored the exact grid.
   const scaledParams = pixelArt
@@ -276,7 +309,7 @@ export async function vectorize(
     : !fewColours ? presetById('pixel').params : { ...presetById('pixel').params, layerDifference: 16 }
   // Only known pixel art may use many near shades in the exact grid: on an anti-aliased icon a
   // grid of hundreds of colours would beat a smooth trace on the score while being no vector.
-  const exactGrid = auto.enabled && (settings.presetId === 'auto' || settings.presetId === 'pixel')
+  const exactGrid = auto.enabled && !distinct && (settings.presetId === 'auto' || settings.presetId === 'pixel')
     ? tracePixelGrid(src, pixelArt ? { maxColors: 1024, blockSize: pixelBlockSize(src) } : {})
     : null
   await yieldControl()
@@ -303,16 +336,15 @@ export async function vectorize(
       failedTrials.push({ traceScale: REDRAW_SCALE, message: error instanceof Error ? error.message : String(error) })
     }
     checkCancelled()
-    // Pixel by pixel, smeared edges trace as staircases: close to the file, far from the drawing
-    // (764 paths for a 154 px bear, 52 redrawn). The copies stay for artwork that redrawing does
-    // not serve better than the regular trace: pixel art, icons with details a few pixels wide.
-    if (edgesRedrawn && trials[1].score < trials[0].score) pixelScales = []
   }
   const first = trials[0].metrics
   const needsTune = first.pctDiff > auto.threshold || first.bytes > heavyBytes
+  // Each alternative costs seconds on a large image: there, only a first trace that is not good
+  // enough is compared with them.
+  const alternatives = auto.enabled && distinct && (needsTune || src.width * src.height <= GRADIENT_PROBE_PIXELS)
+    ? colorAlternatives(base) : []
   // Small anti-aliased artwork the regular trace misses: one trace with the anti-aliasing
-  // resolved into flat colours at sub-pixel precision. Its few flat shapes compete with the
-  // enlarged copies of every pixel; the score decides.
+  // resolved into flat colours at sub-pixel precision; the score decides.
   // The mixes are found first, without enlarging anything; the enlarged copy is only built for
   // the trial itself.
   const antialiasSource = auto.enabled && needsTune && settings.presetId === 'auto' && nativeColor
@@ -321,6 +353,8 @@ export async function vectorize(
     ? withAlphaFloor(src, base.alphaFloor)
     : null
   const antialiasMixes = antialiasSource ? analyzeAntialiasing(antialiasSource) : null
+  // Not on a cleaned JPEG: enlarging brings back the ripples that cleaning left near the edges.
+  const includeSmoothlyEnlarged = auto.enabled && distinct && analysis.cleanup === undefined && Math.max(src.width, src.height) <= SMOOTH_ENLARGED_SIDE
   const includeAntialiasReview = antialiasMixes !== null
     && antialiasMixes.blended >= antialiasMixes.visible * MIN_ANTIALIAS_SHARE
   // Pixel-difference can undercount faint, sparse artwork: its lines may sit below the
@@ -346,27 +380,22 @@ export async function vectorize(
   // raster sources. Compare it once in Auto, then let the normal fidelity score decide.
   const includePolygonReview = auto.enabled
     && settings.presetId === 'auto'
+    && !distinct
     && analysis.kind !== 'pixel'
     && base.mode !== 'polygon'
-  const includeHierarchyReview = auto.enabled && nativeColor
+  const includeHierarchyReview = auto.enabled && nativeColor && !distinct
     && backend.supportsHierarchyComparison === true && needsHierarchyReview(src)
   const includeHardEdgeReview = auto.enabled && settings.presetId === 'auto' && nativeColor
     && backend.supportsHierarchyComparison === true && first.pctDiff > Math.max(3, auto.threshold)
     && needsHardEdgeReview(src)
-  // Bounded same-engine trials for meaningfully shaded illustrations, on an opaque canvas or
-  // cut out on a transparent one (hard or antialiased edges): gradients fitted closely, and
-  // gradients simplified (fewer shapes, less fidelity). The score arbitrates. Photos, soft
-  // alpha, flat artwork without smooth ramps, and very large rasters stay on the regular path. When the user forced
-  // gradients the base trace already fits them closely; only the simplified one is added.
+  // Bounded same-engine trials: gradients fitted closely, and gradients simplified (fewer shapes,
+  // less fidelity). The score arbitrates. Whether an image has gradients is not guessed from its
+  // analysis: one shaded button on flat artwork is easily missed, and the engine only reports a
+  // gradient where it could fit one. When the user forced gradients the base trace already fits
+  // them closely; only the simplified one is added.
   const includeGradientReview = auto.enabled
-    && settings.presetId === 'auto'
-    && nativeColor
+    && distinct
     && backend.traceColorSourceWithGradients !== undefined
-    // A few colours and no per-pixel steps read as flat, yet a gentle linear or radial
-    // gradient looks exactly like that: smooth ramps over a tenth of the opaque area tell it
-    // apart from flat fills (near 0). The score still decides whether gradients win.
-    && (analysis.kind === 'shaded' || (analysis.kind === 'flat' && (analysis.smoothRamps ?? 0) >= GENTLE_GRADIENT_RAMPS))
-    && analysis.alpha !== 'soft'
     // Above 1 MP the reduced probe decides first, so 4K-5K sources can afford the full trials
     // when they pay (a 4K landscape: one flat sky at 37 % pctDiff without them, 1 % with).
     && src.width * src.height <= 16_000_000
@@ -398,11 +427,11 @@ export async function vectorize(
   const pick = (list: Trial[], preferSimplicity = auto.enabled) =>
     choose(list, maxBytes, { preferSimplicity, preferExactPixelGrid: comparePixelGrid })
   // Black and white cuts at mid-grey: thin, light or anti-aliased strokes (small grey text) fall
-  // on the white side and the trace comes out nearly empty. One colour trace, as for flat
-  // artwork, then competes; a result that lost the drawing is never chosen over one that kept it.
-  const includeColourRecovery = auto.enabled && settings.presetId === 'auto'
-    && base.colormode === 'binary' && (first.inkKept ?? 1) < MIN_INK_KEPT
-  let total = 1 + Number(redrawn !== null) + Number(includeColourRecovery) + tuningTrials + Number(includePolygonReview) + Number(includeHierarchyReview) + Number(includeHardEdgeReview) + gradientModes.length + (includePhotoBudgetReview ? 2 : 0) + Number(includeFillCalibration) + Number(includePaletteSnap) + Number(includePathMerge)
+  // on the white side and the trace comes out thinned, or nearly empty. One colour trace, as for flat
+  // artwork, competes; a result that lost the drawing is never chosen over one that kept it.
+  const includeColourRecovery = auto.enabled && settings.presetId === 'auto' && base.colormode === 'binary'
+    && (backend.traceColorSource !== undefined || (first.inkKept ?? 1) < MIN_INK_KEPT)
+  let total = 1 + Number(redrawn !== null) + Number(includeSmoothlyEnlarged) + Number(includeColourRecovery) + alternatives.filter((a) => !a.gradients || !includeGradientReview).length + tuningTrials + Number(includePolygonReview) + Number(includeHierarchyReview) + Number(includeHardEdgeReview) + gradientModes.length + (includePhotoBudgetReview ? 2 : 0) + Number(includeFillCalibration) + Number(includePaletteSnap) + Number(includePathMerge)
   let completed = trials.length + failedTrials.length
   const reportProgress = () => opts.onProgress?.(completed, total)
   const completeTrial = () => { completed++; reportProgress() }
@@ -414,6 +443,18 @@ export async function vectorize(
     } catch (error) {
       checkCancelled()
       failedTrials.push({ traceScale: 1, message: error instanceof Error ? error.message : String(error) })
+    }
+    checkCancelled()
+    completeTrial()
+  }
+  if (includeSmoothlyEnlarged) {
+    await yieldControl()
+    try {
+      trials.push(await runResolvedTrial(enlargeSmoothly(withAlphaFloor(src, base.alphaFloor), SMOOTH_ENLARGED_SCALE), SMOOTH_ENLARGED_SCALE, src,
+        { ...base, colorPrecision: 8, layerDifference: 32, speckle: SMOOTH_ENLARGED_SCALE }, backend, 'smoothly-enlarged'))
+    } catch (error) {
+      checkCancelled()
+      failedTrials.push({ traceScale: SMOOTH_ENLARGED_SCALE, message: error instanceof Error ? error.message : String(error) })
     }
     checkCancelled()
     completeTrial()
@@ -485,6 +526,19 @@ export async function vectorize(
     if (pixelGridTrial) trials.push(pixelGridTrial)
     completeTrial()
   }
+  for (const alternative of alternatives) {
+    // The one with gradients runs below, where its two ways of fitting them are compared.
+    if (alternative.gradients && includeGradientReview) continue
+    await yieldControl()
+    try {
+      trials.push(await runTrial(src, alternative.params, false, backend))
+    } catch (error) {
+      checkCancelled()
+      failedTrials.push({ traceScale: 1, message: error instanceof Error ? error.message : String(error) })
+    }
+    checkCancelled()
+    completeTrial()
+  }
   if (includePolygonReview) {
     await yieldControl()
     const polygonBase = trials
@@ -551,11 +605,9 @@ export async function vectorize(
   if (includeGradientReview) {
     const native = trials.filter((trial) => !trial.traceMethod && (trial.traceScale ?? 1) === 1)
     const current = native[pick(native)]
-    // Isolate the gradient fitter: reuse the best native parameters so this
-    // comparison measures paint fitting instead of changing segmentation and geometry too.
-    // The engine fits gradients over stacked layers only: when the hierarchy review
-    // picked a cutout mosaic, it rejected every gradient trial as unsupported.
-    const params = { ...current.params, hierarchical: 'stacked' as const }
+    // Bands far apart are easier to join in one gradient. The engine fits gradients over
+    // stacked layers only.
+    const params = colorAlternatives(base).find((alternative) => alternative.gradients)!.params
     // On a large raster each full-size gradient fit costs seconds. Probe a reduced copy first
     // (shrunk by a power of two to at most PROBE_MAX_PIXELS): the full trials run only when the
     // gradient trace wins there.
@@ -572,14 +624,14 @@ export async function vectorize(
       }
       checkCancelled()
     }
-    // A "gradient" trace in which the engine fitted no gradient is the plain stacked trace again:
-    // it is not listed under a gradient label. 'failed' when the engine refused the trial.
-    const gradientTrial = async (mode: true | 'simple'): Promise<Trial | null | 'failed'> => {
+    // A "gradient" trace in which the engine fitted no gradient is a plain trace: it is listed as
+    // one, not under a gradient label. 'failed' when the engine refused the trial.
+    const gradientTrial = async (mode: true | 'simple'): Promise<Trial | 'failed'> => {
       await yieldControl()
       try {
         const trial = await runTrial(src, params, false, backend, 1, mode)
         checkCancelled()
-        return HAS_GRADIENT.test(trial.svg) ? trial : null
+        return HAS_GRADIENT.test(trial.svg) ? trial : { ...trial, traceMethod: undefined }
       } catch (error) {
         checkCancelled()
         failedTrials.push({ traceScale: 1, message: error instanceof Error ? error.message : String(error) })
@@ -588,11 +640,10 @@ export async function vectorize(
     }
     if (worthIt) {
       // The simplified fit runs first: when even its looser tolerance finds no gradient, the
-      // close fit finds none either and is skipped. Trials keep their usual order (close fit
-      // first), so ties resolve as before.
+      // close fit finds none either and is skipped. The close fit is listed first and wins ties.
       const simple = gradientModes.includes('simple') ? await gradientTrial('simple') : null
       completeTrial()
-      const exact = gradientModes.includes(true) && simple !== null ? await gradientTrial(true) : null
+      const exact = gradientModes.includes(true) && (simple === null || simple === 'failed' || simple.traceMethod) ? await gradientTrial(true) : null
       if (gradientModes.includes(true)) completeTrial()
       for (const trial of [exact, simple]) if (trial && trial !== 'failed') trials.push(trial)
     } else {
@@ -620,9 +671,9 @@ export async function vectorize(
         checkCancelled()
         const calibrated = calibrateSolidFills(current.svg, src, rendered)
         if (calibrated.changedFills) {
-          const calibratedRender = await backend.rasterize(calibrated.svg, src.width, src.height)
+          const measured = await measureSvg(src, calibrated.svg, backend)
           checkCancelled()
-          const metrics = { ...computeMetrics(reference, calibratedRender, calibrated.svg), editableShare: current.metrics.editableShare }
+          const metrics = { ...measured.metrics, editableShare: current.metrics.editableShare }
           const calibratedScore = score(metrics)
           const improvesColor = metrics.rgbWhite + metrics.rgbDark < current.metrics.rgbWhite + current.metrics.rgbDark - 1e-9
           const preservesShape = metrics.iou === current.metrics.iou
@@ -663,9 +714,9 @@ export async function vectorize(
       try {
         const snapped = snapSolidFillsToSourcePalette(current.svg, src)
         if (snapped.changedFills) {
-          const rendered = await backend.rasterize(snapped.svg, src.width, src.height)
+          const measured = await measureSvg(src, snapped.svg, backend)
           checkCancelled()
-          const metrics = { ...computeMetrics(reference, rendered, snapped.svg), editableShare: current.metrics.editableShare }
+          const metrics = { ...measured.metrics, editableShare: current.metrics.editableShare }
           const scoreValue = score(metrics)
           const improvesColor = metrics.rgbWhite + metrics.rgbDark < current.metrics.rgbWhite + current.metrics.rgbDark - 1e-9
           const preservesShape = metrics.iou === current.metrics.iou
@@ -707,9 +758,8 @@ export async function vectorize(
       const merged = mergeAdjacentSameFillPaths(current.svg)
       if (merged.merged) {
         try {
-          const rendered = await backend.rasterize(merged.svg, src.width, src.height)
+          const { metrics } = await measureSvg(src, merged.svg, backend)
           checkCancelled()
-          const metrics = computeMetrics(reference, rendered, merged.svg)
           const scoreValue = score(metrics)
           const preservesRendering = metrics.pctDiff <= current.metrics.pctDiff
             && (current.metrics.iou === null

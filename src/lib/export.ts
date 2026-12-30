@@ -1,6 +1,6 @@
 import JSZip from 'jszip'
 import type { Item } from './engine/types'
-import { COLOR_WEIGHT, EDITABLE_WEIGHT, FALSE_EDGE_WEIGHT, FIDELITY_KNEE, SIZE_FLOOR_BYTES, SIZE_WEIGHT } from './engine/core'
+import { EDITABLE_WEIGHT, FALSE_EDGE_WEIGHT, NODE_FLOOR, NODE_WEIGHT, PATH_FLOOR, PATH_WEIGHT } from './engine/core'
 import { app, chosenTrial, clone, outputMetrics } from './store.svelte'
 import { browserBackend } from './engine/browser-backend'
 import { activeEdit, outputSvg } from './edit'
@@ -40,8 +40,8 @@ export function config(items: Item[]) {
     autoTune: {
       ...clone(settings.auto),
       scoreWeights: {
-        visibleDifference: 1, meanRgbDifference: COLOR_WEIGHT, fidelityKnee: FIDELITY_KNEE,
-        falseEdges: FALSE_EDGE_WEIGHT, sizePerDoubling: SIZE_WEIGHT, sizeFloorBytes: SIZE_FLOOR_BYTES, editableShare: EDITABLE_WEIGHT,
+        detailDifference: 1, nodesPerDoubling: NODE_WEIGHT, nodeFloor: NODE_FLOOR, pathsPerDoubling: PATH_WEIGHT, pathFloor: PATH_FLOOR,
+        falseEdges: FALSE_EDGE_WEIGHT, editableShare: EDITABLE_WEIGHT,
       },
     },
     items: items

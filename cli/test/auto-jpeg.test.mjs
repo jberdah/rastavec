@@ -48,7 +48,7 @@ test('Auto traces a JPEG or noisy logo about like the clean one', async (t) => {
 
   // The clean logo is 5 paths and 0.7 KB. Before the clean-up these gave 145, 315 and 429 paths
   // (13 to 28 KB); quality 40 still leaves specks along the edges.
-  for (const [name, maxPaths, maxBytes] of [['q92', 10, 2048], ['q75', 20, 3072], ['q40', 80, 16384], ['noise5', 10, 2048]]) {
+  for (const [name, maxPaths, maxBytes] of [['q92', 8, 4096], ['q75', 8, 7168], ['q40', 20, 10240], ['noise5', 8, 7168]]) {
     const item = items[name]
     assert.ok(item.analysis.degradation, `${name}: not detected as degraded`)
     assert.equal(item.analysis.cleaned, true, name)

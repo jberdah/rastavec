@@ -24,12 +24,18 @@ test('CC0 pixel art retains its size and visible detail with a bounded vector', 
   assert.equal(actual.width, original.width)
   assert.equal(actual.height, original.height)
 
-  const constrained = run(join(dir, 'small'), '--threshold', '2', '--max-size', '2')
+  // A size that only a slightly softened trace meets: it is taken, within the asked difference.
+  const small = run(join(dir, 'fits'), '--threshold', '2', '--max-size', '2')
+  assert.equal(small.status, 0, small.stderr)
+  const fitting = JSON.parse(small.stdout).items[0]
+  assert.ok(fitting.metrics.bytes <= 2 * 1024 && fitting.metrics.pctDiff <= 2)
+
+  // A size nothing faithful meets: the closest compromise is written, for review.
+  const constrained = run(join(dir, 'small'), '--threshold', '2', '--max-size', '1')
   assert.equal(constrained.status, 1, constrained.stderr)
   const fallback = JSON.parse(constrained.stdout).items[0]
   assert.equal(fallback.status, 'review')
-  assert.equal(fallback.traceScale, 1)
-  assert.equal(fallback.metrics.pctDiff, 0)
-  assert.ok(fallback.metrics.bytes > 2 * 1024)
+  assert.ok(fallback.metrics.pctDiff <= 2)
+  assert.ok(fallback.metrics.bytes > 1024)
   assert.ok(readFileSync(fallback.output).length > 0, 'over-budget SVG is still written for review')
 })

@@ -68,7 +68,7 @@ test('Auto-Tune uses a simpler near-equal candidate from stored metrics and resp
     assert.equal(choose([baseline, simpler], 400 * 1024, { preferSimplicity: true }), 1)
 
     const fidelityWinnerOverTarget = {
-      metrics: metric({ bytes: 11_000, pctDiff: 1 }),
+      metrics: metric({ bytes: 10_500, pctDiff: 1 }),
       score: 1,
     }
     const slightlyWorseUnderTarget = {
@@ -76,7 +76,7 @@ test('Auto-Tune uses a simpler near-equal candidate from stored metrics and resp
       score: 1.5,
     }
     assert.equal(choose([fidelityWinnerOverTarget, slightlyWorseUnderTarget], 10_000), 0,
-      'a 10% overshoot costs 0.4 points, so a 0.5-point fidelity gain can win')
+      'a 5% overshoot costs 0.3 points, so a 0.5-point fidelity gain can win')
 
     const materiallyBetterUnderTarget = {
       metrics: metric({ bytes: 9_500, pctDiff: 1.2 }),
@@ -87,7 +87,7 @@ test('Auto-Tune uses a simpler near-equal candidate from stored metrics and resp
       score: 1.1,
     }
     assert.equal(choose([weakOverTarget, materiallyBetterUnderTarget], 10_000), 1,
-      'a 50% overshoot adds 2 points, so a small fidelity gain cannot justify it')
+      'a 50% overshoot adds 2.3 points, so a small fidelity gain cannot justify it')
 
     const syntheticBaseline = { metrics: metric(), score: 1 }
     const atBoundary = {

@@ -218,34 +218,37 @@ const autoTrials = async (svg, quality) => {
   return { chosen: trials[chosen], base: trials[0], redrawn: trials.find((t) => t.traceMethod === 'edges-redrawn'), copies: trials.filter((t) => !t.traceMethod && t.traceScale > 1), trials }
 }
 
-test('a JPEG icon served by redrawn edges is traced that way, smooth and light', async () => {
+test('a JPEG icon gives a few smooth shapes, close to the icon it was made from', async () => {
   const { chosen, redrawn, copies } = await autoTrials(icon(BEAR, 200), 75)
-  assert.equal(chosen, redrawn)
-  assert.ok(chosen.metrics.paths <= 20 && chosen.metrics.pctDiff < 2, `${chosen.metrics.paths} paths, ${chosen.metrics.pctDiff}%`)
+  assert.ok(redrawn, 'redrawn edges are still compared')
+  assert.ok(chosen.metrics.paths <= 20 && chosen.metrics.pctDiff < 1, `${chosen.metrics.paths} paths, ${chosen.metrics.pctDiff}%`)
   assert.equal(copies.length, 0)
+  const drawing = await render(icon(BEAR, 200)), traced = await backend.rasterize(chosen.svg, 200, 200)
+  assert.ok(rmse(traced, drawing) <= 4, `${rmse(traced, drawing)} levels from the drawing`)
 })
 
 test('a small JPEG icon that redrawing rounds keeps its other trials', async () => {
   const { chosen, redrawn, copies, trials } = await autoTrials(icon(CHECK, 64), 50)
   assert.ok(redrawn.comparisonOnly)
   assert.notEqual(chosen, redrawn)
-  assert.ok(copies.length > 0)
+  // No enlarged copy, smooth or not: it would keep the ripples of the JPEG.
+  assert.equal(copies.length, 0)
+  assert.ok(!trials.some((t) => t.traceMethod === 'smoothly-enlarged'))
   assert.ok(trials.some((t) => t.traceMethod === 'antialias-resolved'))
+  assert.ok(chosen.metrics.paths <= 10, `${chosen.metrics.paths} paths`)
 })
 
 test('redrawn edges do not take the place of a better trial on small JPEG icons', async () => {
   const card = `<rect width="120" height="120" fill="#fff"/><rect x="12" y="12" width="96" height="96" rx="10" fill="#2b6cb0"/>`
     + [30, 44, 59, 73, 88].map((y) => `<rect x="24" y="${y}" width="${y % 2 ? 72 : 54}" height="3.6" fill="#fff"/>`).join('')
-  // Resolved anti-aliasing competes even when faithful redrawn edges replace the enlarged copies.
   const resolved = await autoTrials(icon(card, 120), 90)
   assert.ok(resolved.redrawn && !resolved.redrawn.comparisonOnly)
-  assert.equal(resolved.chosen.traceMethod, 'antialias-resolved')
-  assert.ok(resolved.chosen.metrics.paths <= 20 && resolved.chosen.metrics.pctDiff < 1, `${resolved.chosen.metrics.paths} paths, ${resolved.chosen.metrics.pctDiff}%`)
-  // Thin lines: the regular trace beats the redrawn one, so the enlarged copies compete too.
+  assert.ok(resolved.chosen.metrics.paths <= 10 && resolved.chosen.metrics.pctDiff < 1, `${resolved.chosen.metrics.paths} paths, ${resolved.chosen.metrics.pctDiff}%`)
+  // Thin lines: the regular trace beats the redrawn one.
   const lines = `<rect width="120" height="120" fill="#fff"/><rect x="14" y="14" width="92" height="92" rx="14" fill="#ffd166" stroke="#073b4c" stroke-width="3"/>
     <path d="M30 40 H90 M30 60 H90 M30 80 H66" stroke="#073b4c" stroke-width="4"/><circle cx="84" cy="82" r="9" fill="#ef476f"/>`
   const thin = await autoTrials(icon(lines, 200), 90)
-  assert.ok(thin.redrawn.score > thin.base.score && thin.copies.length > 0)
+  assert.ok(thin.redrawn.score > thin.base.score && thin.chosen !== thin.redrawn)
   assert.ok(thin.chosen.metrics.pctDiff < 3, `${thin.chosen.metrics.pctDiff}%`)
 })
 
@@ -316,7 +319,7 @@ test('Auto on a JPEG or noisy logo gives about what the clean logo gives', async
   assert.equal(reference.analysis.cleanup, undefined)
   // The clean logo is 5 paths. Before the clean-up the JPEGs gave 315 and 429; quality 40 still
   // leaves specks along the edges.
-  for (const [name, img, maxPaths, maxBytes] of [['jpeg q75', await jpeg(LOGO, 75), 15, 3072], ['jpeg q40', await jpeg(LOGO, 40), 50, 10240], ['noise 5', noisy(clean, 5), 10, 2048]]) {
+  for (const [name, img, maxPaths, maxBytes] of [['jpeg q75', await jpeg(LOGO, 75), 8, 7168], ['jpeg q40', await jpeg(LOGO, 40), 15, 10240], ['noise 5', noisy(clean, 5), 8, 7168]]) {
     const result = await vectorize(img, settings, backend)
     const trial = result.trials[result.chosen]
     const redrawn = result.trials.find((t) => t.traceMethod === 'edges-redrawn')

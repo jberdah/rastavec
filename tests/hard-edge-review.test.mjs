@@ -5,14 +5,14 @@ import { createRequire } from 'node:module'
 import init, { vectorize_rgba } from '../src/lib/engine/vtracer-next-wasm/vtracer_next.js'
 const require = createRequire(new URL('../cli/package.json', import.meta.url))
 const sharp = require('sharp')
-const code = require('esbuild').buildSync({stdin:{contents:`export {vectorize,needsReviewResult} from './src/lib/engine/vectorize'; export {DEFAULT_PARAMS} from './src/lib/engine/presets'; export {withVTracerNext} from './src/lib/engine/vtracer-next-trace'; export {optionsFor} from './src/lib/engine/trace-options'; export {needsHardEdgeReview} from './src/lib/engine/hard-edge-review';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm'}).outputFiles[0].text
-const {vectorize,needsReviewResult,DEFAULT_PARAMS,withVTracerNext,optionsFor,needsHardEdgeReview} = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
+const code = require('esbuild').buildSync({stdin:{contents:`export {vectorize,needsReviewResult} from './src/lib/engine/vectorize'; export {DEFAULT_PARAMS} from './src/lib/engine/presets'; export {withVTracerNext,nextOptions} from './src/lib/engine/vtracer-next-trace'; export {needsHardEdgeReview} from './src/lib/engine/hard-edge-review';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm'}).outputFiles[0].text
+const {vectorize,needsReviewResult,DEFAULT_PARAMS,withVTracerNext,nextOptions,needsHardEdgeReview} = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 await init({module_or_path:await readFile(new URL('../src/lib/engine/vtracer-next-wasm/vtracer_next_bg.wasm',import.meta.url))})
-const backend = withVTracerNext({async rasterize(svg,width,height){return {width,height,data:new Uint8ClampedArray(await sharp(Buffer.from(svg)).resize(width,height).ensureAlpha().raw().toBuffer())}}},false,async(src,p,b,g)=>vectorize_rgba(new Uint8Array(src.data),src.width,src.height,{...optionsFor(p,b),experimentalGradients:g}),()=>{throw Error('unexpected binary')})
+const backend = withVTracerNext({async rasterize(svg,width,height){return {width,height,data:new Uint8ClampedArray(await sharp(Buffer.from(svg)).resize(width,height).ensureAlpha().raw().toBuffer())}}},false,async(src,p,b,g)=>vectorize_rgba(new Uint8Array(src.data),src.width,src.height,nextOptions(p,b,g)),()=>{throw Error('unexpected binary')})
 const settings={presetId:'auto',params:DEFAULT_PARAMS,auto:{enabled:true,threshold:3,maxKB:400}}
 async function decode(file){const {data,info}=await sharp(file).ensureAlpha().raw().toBuffer({resolveWithObject:true});return {width:info.width,height:info.height,data:new Uint8ClampedArray(data)}}
 test('Auto recovers thin hamster details with one bounded native trial, preserving existing sprite/soft routes',async()=>{
- for(const [file,rescue] of [['grouping-corpus/hamster-sheet',true],['pixel-art/owl-sheet',false],['pixel-art/tiny-wizard',false],['grouping-corpus/kenney-bear',false],['grouping-corpus/bat',false]]){
+ for(const [file,rescue] of [['grouping-corpus/hamster-sheet',true],['pixel-art/owl-sheet',true],['pixel-art/tiny-wizard',false],['grouping-corpus/kenney-bear',false],['grouping-corpus/bat',false]]){
  const src=await decode(`tests/fixtures/${file}.png`),r=await vectorize(src,settings,backend),chosen=r.trials[r.chosen];
  assert.equal(r.trials.filter(t=>t.params.mode==='none' && !t.traceMethod).length,rescue?1:0,file)
  if(rescue){assert.equal(chosen.params.mode,'none');assert.equal(chosen.metrics.pctDiff,0);assert.equal(chosen.metrics.alphaDiff,0);assert.equal(chosen.metrics.iou,1);assert.ok(chosen.metrics.bytes<400*1024);assert.ok(chosen.metrics.paths<1500)}

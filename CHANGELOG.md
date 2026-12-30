@@ -2,12 +2,27 @@
 
 ## Unreleased
 
+### Added
+
+- Rectangles, sharp or with round corners and at any angle, are recognised as exact shapes and can
+  be edited in the Shapes tab: move, resize, rotate, and set the corner radius. The plain background
+  and stray pixels are left out.
+
 ### Improved
 
+- Auto chooses the drawing, not the copy of the pixels. It now compares each result with the image
+  enlarged smoothly, and prefers fewer points and paths. On 103 drawings kept aside for the check,
+  results are closer to the original drawing and have 3.5 times fewer paths, in slightly less time.
+- Auto compares fewer settings, chosen to differ: gradients are looked for in every image, not
+  only in those that seem shaded, glows and translucent areas included, and thin black-and-white
+  drawings are also traced in colour. Images up to 100 px are also traced from a smooth enlargement.
+- Small detailed images are flagged for review more often: Auto no longer hides details too small
+  to be drawn behind an exact copy of their pixels.
+- New tracing engine (VTracer-Next 098fd18): outlines follow the edges of the source more closely,
+  with fewer nodes. It is slower, by about a quarter on a 512 px image.
 - Flat artwork saved as JPEG comes out cleaner in Auto: its flat colours are found again even under
-  strong compression, and its edges are redrawn between them ("Redrawn edges" in the trial list)
-  instead of being traced as slivers of in-between shades. Many logos and icons come out lighter
-  and closer to the original; detailed illustrations gain in fidelity but can be heavier.
+  strong compression, and edges redrawn between them are compared too ("Redrawn edges" in the trial
+  list). Logos and icons come out with fewer shapes and closer to the original.
 
 ## 0.5.0-beta.6 — 2026-11-13
 

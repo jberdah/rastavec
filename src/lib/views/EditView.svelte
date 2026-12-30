@@ -10,7 +10,7 @@
   import GroupReview from './GroupReview.svelte'
   import ShapeEditor from './ShapeEditor.svelte'
   import { applyShapeEdit } from '../shape-editing'
-  import { crescentPath, editShape as editShapeSvg, editableShapes, keepRing, ringPath, type ShapePatch } from '../engine/shape-edits'
+  import { crescentPath, editShape as editShapeSvg, editableShapes, keepRing, rectPath, ringPath, type ShapePatch } from '../engine/shape-edits'
   import { groupsFromShapes } from '../engine/shape-groups'
   import { canRedo, canUndo, dropLastStep, record, redo, undo } from '../edit-history.svelte'
   import { publicAsset } from '../assets'
@@ -91,7 +91,7 @@
   })
   const viewBox = $derived(trial ? /\bviewBox="([^"]+)"/.exec(trial.svg)?.[1] ?? `0 0 ${item?.width ?? 0} ${item?.height ?? 0}` : '')
   const entries = $derived(trial?.shapes ? editableShapes(trial.svg, trial.shapes) : [])
-  // Circles and ellipses can be picked on the canvas, in paint order so the topmost one wins.
+  // Exact shapes can be picked on the canvas, in paint order so the topmost one wins.
   const pickable = $derived(entries.filter((entry) => entry.hint.kind !== 'path'))
   const selectedEntry = $derived(entries.find((entry) => entry.hint.index === selectedShape) ?? null)
 
@@ -121,20 +121,21 @@
   function animateShapes() {
     if (!item || !result || !trial?.shapes) return
     const grouping = groupsFromShapes(result.svg, trial.shapes, (hint, ordinal) =>
-      `${hint.kind === 'circle' ? t('shapeEdit.circle') : hint.kind === 'ellipse' ? t('shapeEdit.ellipse') : hint.kind === 'crescent' ? t('shapeEdit.crescent') : hint.kind === 'ring' ? t('shapeEdit.ring') : t('shapeEdit.gradientRegion')} ${ordinal}`)
+      `${hint.kind === 'path' ? t('shapeEdit.gradientRegion') : t(`shapeEdit.${hint.kind}`)} ${ordinal}`)
     if (!grouping) return
     saveGrouping(grouping)
     go('animate', item.id)
   }
 
   // Direct manipulation, like a vector editor: drag the body to move, a corner or side handle to
-  // resize around the centre, the top handle to rotate an ellipse. The outline follows the pointer
+  // resize around the centre, the top handle to rotate an ellipse or a rectangle. The outline follows the pointer
   // and the shape is redrawn live; one edit (one undo step) is committed on release.
   // A crescent or a ring is edited by its two circles: the body and the outer handles act on the
   // outer one (moving carries the inner circle along), the inner circle has its own centre and
   // radius grips.
   type Mode = 'move' | 'resize' | 'rotate' | 'inner-move' | 'inner-resize'
-  type Geometry = { cx: number; cy: number; rx: number; ry: number; rotation: number; icx: number; icy: number; ir: number }
+  // `rx` and `ry` are half of a rectangle's sides, `corner` the radius of its corners.
+  type Geometry = { cx: number; cy: number; rx: number; ry: number; rotation: number; corner: number; icx: number; icy: number; ir: number }
   let drag = $state<{ index: number; mode: Mode; sx: number; sy: number; startX: number; startY: number; startLx: number; startLy: number; from: Geometry; to: Geometry } | null>(null)
   let gesture = 0
   // Pointer position in the shape's own (unrotated) frame, as distances from its centre.
@@ -143,9 +144,12 @@
     return [Math.abs(dx * Math.cos(a) - dy * Math.sin(a)), Math.abs(dx * Math.sin(a) + dy * Math.cos(a))]
   }
   let pickSvg = $state<SVGSVGElement | null>(null)
+  const canRotate = (hint: EngineShapeHint) => hint.kind === 'ellipse' || hint.kind === 'rect'
   const geometryOf = (hint: EngineShapeHint): Geometry => ({
-    cx: hint.cx ?? 0, cy: hint.cy ?? 0, rx: hint.rx ?? hint.r ?? 0, ry: hint.ry ?? hint.r ?? 0,
-    rotation: hint.kind === 'ellipse' ? hint.rotation ?? 0 : 0,
+    cx: hint.cx ?? 0, cy: hint.cy ?? 0, corner: hint.radius ?? 0,
+    rx: hint.kind === 'rect' ? (hint.width ?? 0) / 2 : hint.rx ?? hint.r ?? 0,
+    ry: hint.kind === 'rect' ? (hint.height ?? 0) / 2 : hint.ry ?? hint.r ?? 0,
+    rotation: canRotate(hint) ? hint.rotation ?? 0 : 0,
     icx: hint.innerCx ?? 0, icy: hint.innerCy ?? 0, ir: hint.innerR ?? 0,
   })
   const liveGeometry = (hint: EngineShapeHint): Geometry => (drag && drag.index === hint.index ? drag.to : geometryOf(hint))
@@ -199,7 +203,8 @@
         const r = Math.max(1, from.rx + grow)
         to = { ...from, rx: r, ry: r }
       } else {
-        to = { ...from, rx: drag.sx ? Math.max(1, from.rx + growX) : from.rx, ry: drag.sy ? Math.max(1, from.ry + growY) : from.ry }
+        // Not below 1, or below where it started when that is already under 1 (a hairline rectangle).
+        to = { ...from, rx: drag.sx ? Math.max(Math.min(1, from.rx), from.rx + growX) : from.rx, ry: drag.sy ? Math.max(Math.min(1, from.ry), from.ry + growY) : from.ry }
       }
     }
     if (kindOf(drag.index) === 'crescent') to = keepCrescent(to, drag.mode)
@@ -245,8 +250,9 @@
         if (to.ir !== from.ir) patch.innerR = round1(to.ir)
       }
     } else {
-      if (to.rx !== from.rx) patch.rx = round1(to.rx)
-      if (to.ry !== from.ry) patch.ry = round1(to.ry)
+      const rect = kindOf(index) === 'rect'
+      if (to.rx !== from.rx) patch[rect ? 'width' : 'rx'] = round1(rect ? to.rx * 2 : to.rx)
+      if (to.ry !== from.ry) patch[rect ? 'height' : 'ry'] = round1(rect ? to.ry * 2 : to.ry)
       if (to.rotation !== from.rotation) patch.rotation = to.rotation
     }
     return patch
@@ -466,11 +472,11 @@
                 <svg class="fit pick" bind:this={pickSvg} {viewBox} preserveAspectRatio="xMidYMid meet" onclick={(event) => { if (event.target === event.currentTarget) selectedShape = null }}>
                   {#each pickable as entry (entry.hint.index)}
                     {@const g = liveGeometry(entry.hint)}
-                    {#if entry.hint.kind === 'crescent' || entry.hint.kind === 'ring'}
+                    {#if entry.hint.kind === 'crescent' || entry.hint.kind === 'ring' || entry.hint.kind === 'rect'}
                       <!-- The real outline, so a ring's hole is not part of the hit target. -->
                       <path
                         class="target" class:movable={entry.capabilities.geometry} class:hover={hoveredShape === entry.hint.index} class:on={selectedShape === entry.hint.index}
-                        d={(entry.hint.kind === 'ring' ? ringPath(g.cx, g.cy, g.rx, g.icx, g.icy, g.ir, 0) : crescentPath(g.cx, g.cy, g.rx, g.icx, g.icy, g.ir)) ?? ''}
+                        d={(entry.hint.kind === 'rect' ? rectPath(g.cx, g.cy, g.rx * 2, g.ry * 2, g.corner, g.rotation) : entry.hint.kind === 'ring' ? ringPath(g.cx, g.cy, g.rx, g.icx, g.icy, g.ir, 0) : crescentPath(g.cx, g.cy, g.rx, g.icx, g.icy, g.ir)) ?? ''}
                         onpointerenter={() => (hoveredShape = entry.hint.index)} onpointerleave={() => (hoveredShape = null)}
                         onpointerdown={(event) => startDrag(event, entry.hint, 'move')} onpointermove={moveDrag} onpointerup={endDrag} onpointercancel={cancelDrag}
                       />
@@ -491,7 +497,7 @@
                       <rect class="frame" x={g.cx - g.rx} y={g.cy - g.ry} width={g.rx * 2} height={g.ry * 2} />
                       <!-- A move-only shape (a glow is cut to it) gets no resize or rotate handles. -->
                       {#if selectedEntry.capabilities.geometry && !selectedEntry.capabilities.moveOnly}
-                        {#if hint.kind === 'ellipse'}
+                        {#if canRotate(hint)}
                           <line class="frame" x1={g.cx} y1={g.cy - g.ry} x2={g.cx} y2={g.cy - g.ry - 26 * unitsPerPx} />
                           <circle class="handle" cx={g.cx} cy={g.cy - g.ry - 26 * unitsPerPx} r={hs * 0.6} />
                           <circle class="hit rotate" cx={g.cx} cy={g.cy - g.ry - 26 * unitsPerPx} r={hs * 1.2}

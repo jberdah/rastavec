@@ -40,19 +40,15 @@ test('the engine options for simplified gradients raise the tolerance and nothin
   assert.equal(nextOptions(DEFAULT_PARAMS, false, false).experimentalGradients, false)
 })
 
-test('Auto tries exact and simplified gradients on shaded art, cut-outs included', async () => {
+test('Auto tries exact and simplified gradients on shaded art, cut-outs and glows included', async () => {
   const src = { width: 8, height: 8, data: new Uint8ClampedArray(8 * 8 * 4).fill(200) }
-  for (const alpha of ['opaque', 'edges', 'hard']) {
+  for (const alpha of ['opaque', 'edges', 'hard', 'soft']) {
     const { backend } = recorder(src)
     const result = await vectorize(src, settings, backend, { analysis: shaded(alpha) })
     const methods = result.trials.map((trial) => trial.traceMethod).filter(Boolean)
     assert.ok(methods.includes('experimental-gradients'), alpha)
     assert.ok(methods.includes('simple-gradients'), alpha)
   }
-  // Soft alpha (glows, translucent areas) stays on the regular path.
-  const { backend } = recorder(src)
-  const soft = await vectorize(src, settings, backend, { analysis: shaded('soft') })
-  assert.equal(soft.trials.some((trial) => trial.traceMethod === 'experimental-gradients' || trial.traceMethod === 'simple-gradients'), false)
 })
 
 test('when gradients are forced, only the simplified variant is added', async () => {

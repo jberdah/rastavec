@@ -339,6 +339,109 @@ function sourceInk(a: RGBAImage) {
   return ink
 }
 
+/** Up to this many pixels a render is compared with its source at twice the size; above, at the same size. */
+export const DETAIL_MAX_PIXELS = 1_000_000
+export const detailScale = (src: { width: number; height: number }) => src.width * src.height <= DETAIL_MAX_PIXELS ? 2 : 1
+
+// Sources whose pixels are the drawing (pixel art): enlarged, they keep their square pixels.
+const squarePixels = new WeakSet<Uint8ClampedArray>()
+export const keepSquarePixels = (src: RGBAImage) => { squarePixels.add(src.data) }
+
+// The source as `detailDiff` compares it: on white, then on dark, RGB, at the detail scale.
+const detailReferences = new WeakMap<Uint8ClampedArray, { square: boolean; planes: [Uint8ClampedArray, Uint8ClampedArray] }>()
+function detailReference(src: RGBAImage) {
+  const square = squarePixels.has(src.data)
+  const cached = detailReferences.get(src.data)
+  if (cached && cached.square === square) return cached.planes
+  const scale = detailScale(src)
+  const planes = [255, DARK].map((backdrop) => {
+    const { width: w, height: h, data } = src
+    const flat = new Uint8ClampedArray(w * h * 3)
+    for (let i = 0, o = 0; i < data.length; i += 4) {
+      const a = data[i + 3] / 255
+      for (let c = 0; c < 3; c++) flat[o++] = data[i + c] * a + backdrop * (1 - a)
+    }
+    return scale === 1 ? flat : square ? repeatPixels(flat, w, h, 3, scale) : new Uint8ClampedArray(enlargeCubic(flat, w, h, 3, scale))
+  }) as [Uint8ClampedArray, Uint8ClampedArray]
+  detailReferences.set(src.data, { square, planes })
+  return planes
+}
+
+/** Cubic (Catmull-Rom) enlargement of interleaved samples by a whole factor. */
+export function enlargeCubic(samples: ArrayLike<number>, w: number, h: number, channels: number, scale: number): Float32Array {
+  const wide = new Float32Array(w * scale * h * channels), out = new Float32Array(w * scale * h * scale * channels)
+  const clamp = (v: number, most: number) => v < 0 ? 0 : v > most ? most : v
+  // The four source positions an enlarged one lies between, and their weights.
+  const around = (position: number, size: number) => {
+    const at = (position + 0.5) / scale - 0.5, from = Math.floor(at), t = at - from
+    return {
+      at: [-1, 0, 1, 2].map((k) => clamp(from + k, size - 1)),
+      weight: [((2 - t) * t - 1) * t / 2, ((3 * t - 5) * t * t + 2) / 2, ((4 - 3 * t) * t + 1) * t / 2, (t - 1) * t * t / 2],
+    }
+  }
+  for (let x = 0; x < w * scale; x++) {
+    const { at: [a, b, c, d], weight: [wa, wb, wc, wd] } = around(x, w)
+    for (let y = 0; y < h; y++) for (let k = 0; k < channels; k++) {
+      const row = y * w
+      wide[(row * scale + x) * channels + k] = samples[(row + a) * channels + k] * wa + samples[(row + b) * channels + k] * wb
+        + samples[(row + c) * channels + k] * wc + samples[(row + d) * channels + k] * wd
+    }
+  }
+  const stride = w * scale * channels
+  for (let y = 0; y < h * scale; y++) {
+    const { at, weight: [wa, wb, wc, wd] } = around(y, h)
+    const [a, b, c, d] = at.map((row) => row * stride)
+    for (let i = 0; i < stride; i++) out[y * stride + i] = wide[a + i] * wa + wide[b + i] * wb + wide[c + i] * wc + wide[d + i] * wd
+  }
+  return out
+}
+
+/** Each pixel repeated `scale` times both ways. */
+function repeatPixels(samples: Uint8ClampedArray, w: number, h: number, channels: number, scale: number): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(w * scale * h * scale * channels)
+  for (let y = 0, o = 0; y < h * scale; y++) for (let x = 0; x < w * scale; x++) {
+    const from = (Math.floor(y / scale) * w + Math.floor(x / scale)) * channels
+    for (let c = 0; c < channels; c++) out[o++] = samples[from + c]
+  }
+  return out
+}
+
+/**
+ * How far a render is from the drawing the source shows: RMS difference with the source enlarged
+ * smoothly. `render` has `detailScale(src)` times the size of the source. At the size of the source
+ * a copy of its pixels is a perfect result; enlarged, it shows staircases where the drawing has an
+ * edge. Checked against 94 drawings at four times the size, this picks the best trace where
+ * the visible difference picked the pixel copy.
+ */
+export function detailDiff(src: RGBAImage, render: RGBAImage): number | undefined {
+  const scale = detailScale(src)
+  if (render.width !== src.width * scale || render.height !== src.height * scale || render.data.length !== src.data.length * scale * scale) return undefined
+  const [white, dark] = detailReference(src)
+  const { data } = render
+  let sum = 0
+  for (let i = 0, o = 0; i < data.length; i += 4) {
+    const a = data[i + 3] / 255, onWhite = 255 * (1 - a), onDark = DARK * (1 - a)
+    for (let c = 0; c < 3; c++, o++) {
+      const v = data[i + c] * a, dw = v + onWhite - white[o], dd = v + onDark - dark[o]
+      sum += dw * dw + dd * dd
+    }
+  }
+  return Math.sqrt(sum / Math.max(1, (data.length / 4) * 6))
+}
+
+const NUMBERS_PER_NODE: Record<string, number> = { m: 2, l: 2, h: 1, v: 1, c: 6, s: 4, q: 4, t: 2, a: 7 }
+/** Points of all the path outlines of an SVG. */
+export function countNodes(svg: string): number {
+  let nodes = 0
+  for (const [, d] of svg.matchAll(/\sd="([^"]*)"/g)) {
+    for (const [, command, args] of d.matchAll(/([a-zA-Z])([^a-zA-Z]*)/g)) {
+      const per = NUMBERS_PER_NODE[command.toLowerCase()]
+      if (per) nodes += Math.round((args.match(/-?(?:\d+\.?\d*|\.\d+)/g)?.length ?? 0) / per)
+    }
+  }
+  return nodes
+}
+
 /** Least share of the drawn pixels kept by the best-keeping result that another must keep to be chosen. */
 export const MIN_INK_KEPT = 0.5
 
@@ -384,6 +487,7 @@ export function computeMetrics(a: RGBAImage, b: RGBAImage, svg: string): Metrics
     ...(ink.count >= pixels * 0.001 ? { inkKept: drawn / ink.count } : {}),
     bytes: new TextEncoder().encode(svg).length,
     paths: (svg.match(/<path\b/g) || []).length,
+    nodes: countNodes(svg),
     embeddedRaster: /<image\b/i.test(svg),
   }
 }
@@ -489,36 +593,48 @@ export function summarizeDiff(a: RGBAImage, b: RGBAImage, gridSize = 8, threshol
   return { version: 1, width: a.width, height: a.height, threshold, gridSize, gridPctDiff, hotspots }
 }
 
-// Ranking (lower is better). Weights were set on a measured study of real Auto-Tune trials
-// (scripts/score-study.mjs, scripts/score-study-analyze.mjs):
+// Ranking (lower is better):
 //
-//   f     = pctDiff + COLOR_WEIGHT * mean color difference
-//   score = f + f² / FIDELITY_KNEE              a visible difference costs more as it grows
-//         + FALSE_EDGE_WEIGHT * falseEdgePct     banding of smooth areas
-//         + SIZE_WEIGHT * log2(bytes + SIZE_FLOOR_BYTES)   each doubling of a sizeable file costs the same
-//         - EDITABLE_WEIGHT * editableShare      gradients and exact shapes are worth keeping
+//   score = detailDiff                                   distance to the drawing, see `detailDiff`
+//         + NODE_WEIGHT * log2(nodes + NODE_FLOOR)       a drawing with twice the points must be closer
+//         + PATH_WEIGHT * log2(paths + PATH_FLOOR)       and so must one in twice as many pieces
+//         + FALSE_EDGE_WEIGHT * falseEdgePct             banding of smooth areas
+//         - EDITABLE_WEIGHT * editableShare              gradients and exact shapes are worth keeping
 //
-// Only differences between trials of one image matter, so the logarithm needs no reference.
-export const COLOR_WEIGHT = 0.01
-/** Visible difference (%) at which the quadratic part of the fidelity cost equals the linear one. */
-export const FIDELITY_KNEE = 3
+// Set on real Auto trials of drawings whose SVG is known, judged at four times the size against that
+// SVG. Only differences between trials of one image matter, so the logarithms need no reference.
+/** Score points per doubling of the number of points; a few points on a tiny drawing do not count. */
+export const NODE_WEIGHT = 0.5
+export const NODE_FLOOR = 32
+export const PATH_WEIGHT = 0.5
+export const PATH_FLOOR = 8
 export const FALSE_EDGE_WEIGHT = 0.5
-/** Score points per doubling of the SVG size. */
-export const SIZE_WEIGHT = 1.5
-/** Added to the size before the logarithm: a few bytes on a tiny SVG must not outweigh fidelity. */
-export const SIZE_FLOOR_BYTES = 4096
 export const EDITABLE_WEIGHT = 0.6
-/** Only when the user sets a size budget: 4 score points per 100% relative overshoot. */
+/** Only when the user sets a size budget: score points per doubling of the size above it. */
 export const BUDGET_OVERSHOOT_WEIGHT = 4
 /** Without a budget, the size above which Auto looks for lighter alternatives (it forbids nothing). */
 export const HEAVY_SVG_BYTES = 400 * 1024
-export const score = (m: Metrics) => {
-  const fidelity = m.pctDiff + ((m.rgbWhite + m.rgbDark) / 2) * COLOR_WEIGHT
-  return fidelity + (fidelity * fidelity) / FIDELITY_KNEE
+export const score = (m: Metrics) =>
+  // Results saved before `detailDiff` existed are ranked among themselves by their mean colour error.
+  (m.detailDiff ?? (m.rgbWhite + m.rgbDark) / 2)
+    + NODE_WEIGHT * Math.log2((m.nodes ?? 0) + NODE_FLOOR)
+    + PATH_WEIGHT * Math.log2(m.paths + PATH_FLOOR)
     + FALSE_EDGE_WEIGHT * (m.falseEdgePct ?? 0)
-    + SIZE_WEIGHT * Math.log2(Math.max(0, m.bytes) + SIZE_FLOOR_BYTES)
     - EDITABLE_WEIGHT * (m.editableShare ?? 0)
-}
+
+/**
+ * What Auto tries besides its first trace on artwork the engine traces in color directly. Few and
+ * far apart: on 94 drawings these came within 0.3 points of the best of 40 settings, where a dozen
+ * neighbours of the first trace all gave nearly the same drawing.
+ */
+export const colorAlternatives = (base: TraceParams): { params: TraceParams; gradients?: boolean }[] => [
+  // Fewer, larger shapes: for shading or noise that would break up in many small ones.
+  { params: { ...base, colorPrecision: 8, layerDifference: 16, speckle: base.speckle + 4 } },
+  // Side by side instead of stacked: translucent layers and thin lines between areas.
+  { params: { ...base, colorPrecision: 8, layerDifference: 16, hierarchical: 'cutout' } },
+  // Bands further apart, joined into gradients where there are any.
+  { params: { ...base, colorPrecision: 8, layerDifference: 24, hierarchical: 'stacked' }, gradients: true },
+]
 
 /** Deterministic auto-tune grid derived from the base parameters. */
 export function candidates(base: TraceParams, opts: { transparent: boolean; includeHighSilhouetteCut?: boolean } = { transparent: false }): { label: string; params: TraceParams }[] {
@@ -566,6 +682,8 @@ const SIMPLICITY_TOLERANCE = {
   falseEdgePct: 0.05,
   /** Share of the image (0-1) recovered as gradients and exact shapes. */
   editableShare: 0.01,
+  /** Levels of `detailDiff`. */
+  detailDiff: 0.2,
 }
 
 function nearEqualFidelity(candidate: Metrics, reference: Metrics): boolean {
@@ -582,6 +700,8 @@ function nearEqualFidelity(candidate: Metrics, reference: Metrics): boolean {
     && (candidate.edgePctDiff === undefined || reference.edgePctDiff === undefined
       || candidate.edgePctDiff <= reference.edgePctDiff)
     && candidate.embeddedRaster === reference.embeddedRaster
+    && (candidate.detailDiff === undefined || reference.detailDiff === undefined
+      || candidate.detailDiff <= reference.detailDiff + SIMPLICITY_TOLERANCE.detailDiff)
     // "Simpler" must not mean banded, nor flattened back to plain outlines.
     && (candidate.falseEdgePct ?? 0) <= (reference.falseEdgePct ?? 0) + SIMPLICITY_TOLERANCE.falseEdgePct
     && (candidate.editableShare ?? 0) >= (reference.editableShare ?? 0) - SIMPLICITY_TOLERANCE.editableShare
@@ -632,7 +752,7 @@ export function choose(
     })
   }
   const objective = (i: number) => trials[i].score + (maxBytes > 0
-    ? BUDGET_OVERSHOOT_WEIGHT * Math.max(0, trials[i].metrics.bytes / maxBytes - 1)
+    ? BUDGET_OVERSHOOT_WEIGHT * Math.max(0, Math.log2(trials[i].metrics.bytes / maxBytes))
     : 0)
   const best = idx.reduce((current, i) => (objective(i) < objective(current) ? i : current), idx[0])
   if (!options.preferSimplicity) return best
