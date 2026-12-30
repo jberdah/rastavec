@@ -2,8 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- Rectangles, sharp or with round corners and at any angle, are recognised as exact shapes and can
+  be edited in the Shapes tab: move, resize, rotate, and set the corner radius. The plain background
+  and stray pixels are left out.
+
 ### Improved
 
+- New tracing engine (VTracer-Next 098fd18): outlines follow the edges of the source more closely,
+  with fewer nodes. It is slower, by about a quarter on a 512 px image.
 - Flat artwork saved as JPEG comes out cleaner in Auto: its flat colours are found again even under
   strong compression, and its edges are redrawn between them ("Redrawn edges" in the trial list)
   instead of being traced as slivers of in-between shades. Many logos and icons come out lighter
