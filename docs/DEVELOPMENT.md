@@ -161,11 +161,12 @@ add a dictionary in `src/lib/i18n.svelte.ts` (the `en` object is typed against t
 
 ## Web hosting
 
-Target: Cloudflare Pages project `rastavec`.
+The public website is not published from this repository. A separate website repository builds
+this app at a chosen commit, mounts it under `/app/` next to the home page and the documentation,
+and deploys the whole site. After a release, update the commit there and publish from there.
 
-```bash
-npm run deploy     # build + wrangler pages deploy (needs a Cloudflare login)
-```
+Do not run `npm run deploy` here to update the website: it uploads this app alone to the same
+Cloudflare Pages project, which replaces the whole site.
 
 ## Local test material
 
